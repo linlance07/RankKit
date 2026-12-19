@@ -2,10 +2,11 @@ package io.github.linlance07.rankkit;
 
 import java.time.Duration;
 import java.util.Objects;
+import lombok.AccessLevel;
+import lombok.NoArgsConstructor;
 
+@NoArgsConstructor(access = AccessLevel.PRIVATE)
 final class Checks {
-
-    private Checks() {}
 
     static String requireNonBlank(String value, String name) {
         Objects.requireNonNull(value, name);

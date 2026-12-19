@@ -12,7 +12,10 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import lombok.AccessLevel;
+import lombok.RequiredArgsConstructor;
 
+@RequiredArgsConstructor(access = AccessLevel.PACKAGE)
 final class DefaultRankKit implements RankKit {
 
     /** How far ahead of the clock an event may be, to allow for differences between clocks. */
@@ -23,10 +26,6 @@ final class DefaultRankKit implements RankKit {
     private final Map<String, UserState> users = new ConcurrentHashMap<>();
     private final Map<String, List<Interaction>> waitingForItem = new ConcurrentHashMap<>();
     private volatile boolean closed;
-
-    DefaultRankKit(Settings settings) {
-        this.settings = settings;
-    }
 
     @Override
     public CompletionStage<Void> indexItem(String itemId, String text) {

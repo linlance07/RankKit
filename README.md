@@ -19,6 +19,8 @@ Your application tells RankKit about its items and what users do with them. When
 
 The Maven Wrapper downloads and verifies the pinned Maven version the first time it runs.
 
+Maven runs [Lombok](https://projectlombok.org/) during compilation. Applications using RankKit don't need Lombok. When editing RankKit, enable annotation processing in your IDE. To include generated builder methods in Javadoc, run [delombok](https://projectlombok.org/features/delombok) on the module's source directory first.
+
 ## Usage preview
 
 ```java

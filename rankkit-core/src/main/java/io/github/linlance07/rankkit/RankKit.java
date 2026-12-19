@@ -9,6 +9,11 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Function;
+import lombok.AccessLevel;
+import lombok.NoArgsConstructor;
+import lombok.NonNull;
+import lombok.Setter;
+import lombok.experimental.Accessors;
 
 /**
  * Reorders lists an application already has, based on what each user has interacted with.
@@ -133,42 +138,51 @@ public interface RankKit extends AutoCloseable {
     void close();
 
     /** Configures and creates a {@link RankKit} instance. */
+    @NoArgsConstructor(access = AccessLevel.PRIVATE)
+    @Accessors(fluent = true)
     final class Builder {
-
-        private String applicationId;
-        private Embedder embedder;
-        private final Map<Action, Double> weights =
-                new HashMap<>(Map.of(Action.VIEW, 1.0, Action.SAVE, 3.0, Action.PURCHASE, 5.0));
-        private Duration halfLife = Duration.ofDays(14);
-        private Duration historyWindow = Duration.ofDays(90);
-        private int historyLimit = 100;
-        private ScoringStrategy scoringStrategy = ScoringStrategy.SIMILARITY;
-        private Clock clock = Clock.systemUTC();
-
-        private Builder() {}
 
         /**
          * Sets the ID that keeps this application's data separate from other applications'.
          * Required.
          *
          * @param applicationId a non-blank ID, such as {@code "shop"}
-         * @return this builder
          */
-        public Builder applicationId(String applicationId) {
-            this.applicationId = applicationId;
-            return this;
-        }
+        @Setter
+        private String applicationId;
 
         /**
          * Sets how item text becomes vectors. Required.
          *
          * @param embedder the embedder to use
-         * @return this builder
          */
-        public Builder embedder(Embedder embedder) {
-            this.embedder = Objects.requireNonNull(embedder, "embedder");
-            return this;
-        }
+        @Setter
+        @NonNull
+        private Embedder embedder;
+
+        /**
+         * Replaces how candidates are scored. The default is {@link ScoringStrategy#SIMILARITY}.
+         *
+         * @param scoringStrategy the strategy to use
+         */
+        @Setter
+        @NonNull
+        private ScoringStrategy scoringStrategy = ScoringStrategy.SIMILARITY;
+
+        /**
+         * Sets the clock for the current time. The default is the system clock.
+         *
+         * @param clock the clock to use
+         */
+        @Setter
+        @NonNull
+        private Clock clock = Clock.systemUTC();
+
+        private final Map<Action, Double> weights =
+                new HashMap<>(Map.of(Action.VIEW, 1.0, Action.SAVE, 3.0, Action.PURCHASE, 5.0));
+        private Duration halfLife = Duration.ofDays(14);
+        private Duration historyWindow = Duration.ofDays(90);
+        private int historyLimit = 100;
 
         /**
          * Sets how strongly an action signals interest, replacing its default or adding a new
@@ -179,8 +193,7 @@ public interface RankKit extends AutoCloseable {
          * @return this builder
          * @throws IllegalArgumentException if {@code weight} isn't positive and finite
          */
-        public Builder weight(Action action, double weight) {
-            Objects.requireNonNull(action, "action");
+        public Builder weight(@NonNull Action action, double weight) {
             if (!(weight > 0) || Double.isInfinite(weight)) {
                 throw new IllegalArgumentException("weight for '" + action.key()
                         + "' must be positive and finite, but was " + weight);
@@ -226,28 +239,6 @@ public interface RankKit extends AutoCloseable {
                         "historyLimit must be at least 1, but was " + historyLimit);
             }
             this.historyLimit = historyLimit;
-            return this;
-        }
-
-        /**
-         * Replaces how candidates are scored. The default is {@link ScoringStrategy#SIMILARITY}.
-         *
-         * @param scoringStrategy the strategy to use
-         * @return this builder
-         */
-        public Builder scoringStrategy(ScoringStrategy scoringStrategy) {
-            this.scoringStrategy = Objects.requireNonNull(scoringStrategy, "scoringStrategy");
-            return this;
-        }
-
-        /**
-         * Sets the clock for the current time. The default is the system clock.
-         *
-         * @param clock the clock to use
-         * @return this builder
-         */
-        public Builder clock(Clock clock) {
-            this.clock = Objects.requireNonNull(clock, "clock");
             return this;
         }
 

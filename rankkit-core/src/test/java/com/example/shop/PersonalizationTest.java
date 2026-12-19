@@ -61,6 +61,25 @@ class PersonalizationTest {
     }
 
     @Test
+    void applicationsCanReuseItemUserAndEventIdsIndependently() {
+        try (RankKit first = shop().build();
+                RankKit second = shop().applicationId("outlet").build()) {
+            index(first, mouse, shoes);
+            index(second, mouse, shoes);
+            await(first.indexItem("featured", keyboard.name()));
+            await(second.indexItem("featured", shoes.name()));
+            List<Product> candidates = List.of(shoes, mouse);
+
+            await(first.track("e1", "user-42", "featured", Action.SAVE));
+            assertEquals(Reason.COLD_START, second.rankDetailed("user-42", candidates, Product::sku).reason());
+
+            await(second.track("e1", "user-42", "featured", Action.SAVE));
+            assertEquals(List.of(mouse, shoes), first.rank("user-42", candidates, Product::sku));
+            assertEquals(List.of(shoes, mouse), second.rank("user-42", List.of(mouse, shoes), Product::sku));
+        }
+    }
+
+    @Test
     void olderInteractionsCountLessInWhicheverOrderTheyArrive() {
         try (RankKit kit = shop().build()) {
             index(kit, keyboard, mouse, shoes);
