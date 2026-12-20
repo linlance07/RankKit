@@ -31,6 +31,7 @@
     <module>rankkit-onnx</module>
     <module>rankkit-redis</module>
     <module>rankkit-kafka</module>
+    <module>rankkit-spring-boot-starter</module>
   </modules>
 
   <properties>

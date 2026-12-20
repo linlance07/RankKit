@@ -286,6 +286,9 @@ public final class KafkaRankKit implements RankKit {
         }
         long start = System.nanoTime();
         while (!projection.isIndexed(message.reference())) {
+            if (closed) {
+                throw new IllegalStateException("Closing before the interaction could be applied");
+            }
             if (projection.isRemoved(message.item())) {
                 return;
             }
@@ -329,9 +332,13 @@ public final class KafkaRankKit implements RankKit {
         }
         closed = true;
         ready.completeExceptionally(new IllegalStateException("RankKit closed before Kafka was ready"));
-        workers.shutdownNow();
+        // Let poll return normally so the Kafka client can leave its group without interruption.
+        workers.shutdown();
         try {
-            if (!workers.awaitTermination(15, TimeUnit.SECONDS)) {
+            if (!workers.awaitTermination(12, TimeUnit.SECONDS)) {
+                workers.shutdownNow();
+            }
+            if (!workers.awaitTermination(3, TimeUnit.SECONDS)) {
                 throw new IllegalStateException("Kafka workers did not terminate");
             }
         } catch (InterruptedException interrupted) {

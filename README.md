@@ -123,6 +123,40 @@ Use a fresh Redis namespace and unused consumer generation, never an empty Redis
 
 `eraseUser(id)` removes the profile and history; `removeItem(id)` removes the item and revisions and recomputes affected profiles. Both retire the ID. With Kafka they publish ordered deletion records, so wait for consumption before verifying. Do not reuse retired IDs. Redis keeps marker keys and Kafka retains previous payloads, including dead letters: this is **logical erasure, not physical destruction of personal data**. Use opaque identifiers, restrict access to storage and backups, and define retention and physical deletion procedures before handling any real user data.
 
+## Spring Boot 3.5 / Java 17
+
+After `./mvnw install`, add only `io.github.linlance07:rankkit-spring-boot-starter:0.1.0-SNAPSHOT`. Inject `RankKit` into your service. Spring closes it at shutdown. The [shop](examples/spring-boot/src/main/java/com/example/Shop.java) uses real product objects; its extra Spring Kafka dependency is for the optional application listener, not required by RankKit.
+
+```yaml
+rankkit:
+  application-id: shop
+  mode: local
+  weights:
+    save: 3
+  half-life: 14d
+  history-window: 90d
+  history-limit: 100
+  timeout: 250ms
+  missing-item-timeout: 1m
+```
+
+```sh
+./mvnw -f examples/spring-boot/pom.xml package
+java -jar examples/spring-boot/target/spring-shop-1.0-SNAPSHOT.jar
+```
+
+Local mode creates no RankKit broker or Redis connections. In distributed mode supply `spring.kafka.bootstrap-servers` and `spring.data.redis.url` or Redis host/port. RankKit reuses transport, authentication and TLS settings, not your application consumer group or serializers. Dedicated `rankkit.kafka.bootstrap-servers` and `rankkit.redis.*` use their own settings instead. The Actuator `rankKit` health contributor reports connection failures and lag. A custom `RankKit`, `Embedder`, `ScoringStrategy`, `RankStore.Factory` or `KafkaSettings` bean overrides the corresponding default. Use `rankkit.model-dir` for a trusted local export and change `rankkit.model-version` and `rankkit.generation` when rebuilding. Distributed topic options include `namespace`, `partitions`, `replicas` and `create-topics`.
+
+Optional **local only**: with a running Podman machine and Compose provider, `podman compose -f examples/spring-boot/compose.yaml up -d` starts the loopback services. You can also run local binaries. Once both are ready:
+
+```sh
+java -jar examples/spring-boot/target/spring-shop-1.0-SNAPSHOT.jar \
+  --rankkit.mode=distributed --spring.kafka.bootstrap-servers=127.0.0.1:9092 \
+  --spring.data.redis.url=redis://127.0.0.1:6379
+```
+
+To forward an existing dedicated test topic, add `--shop.orders-topic=orders`. Each record is a UTF-8 string `eventId,userId,sku,ISO-8601-time` without quoting. The listener uses a separate group and waits for acceptance. Stop it with Ctrl+C. Stop only the demo services with `podman compose -f examples/spring-boot/compose.yaml down`. These ephemeral examples are not a deployment setup.
+
 ## How ranking works
 
 - Each item's text becomes a vector, so items with similar meanings point in similar directions.

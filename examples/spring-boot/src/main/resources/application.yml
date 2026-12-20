@@ -1,0 +1,9 @@
+rankkit:
+  application-id: shop
+  mode: local
+  weights:
+    save: 3
+
+spring:
+  main:
+    web-application-type: none
