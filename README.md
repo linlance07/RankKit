@@ -7,6 +7,8 @@ Your application tells RankKit about its items and what users do with them. When
 > [!NOTE]
 > **Preview.** MiniLM runs on the CPU inside your application. In-memory storage is the default; Redis and Kafka are optional.
 
+New to the project? The [beginner's guide](docs/how-it-works.md) covers laptop setup, how data flows through every class, and how each mode works.
+
 ## Requirements
 
 - Java 17 or newer (developed with Azul Zulu 17)
