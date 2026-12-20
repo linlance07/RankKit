@@ -22,6 +22,23 @@ For core tests without native dependencies or a model download, use `./mvnw -pl 
 
 Maven runs [Lombok](https://projectlombok.org/) during compilation. Applications using RankKit don't need Lombok. When editing RankKit, enable annotation processing in your IDE. To include generated builder methods in Javadoc, run [delombok](https://projectlombok.org/features/delombok) on the module's source directory first.
 
+## Run the local preview
+
+From the repository root with Java 17:
+
+```sh
+./mvnw install
+./mvnw -f examples/pom.xml compile exec:java
+```
+
+On Windows use `.\mvnw.cmd` instead of `./mvnw`. The [example](examples/src/main/java/com/example/LocalPreview.java) is a separate Maven consumer, not a published module. Its [POM](examples/pom.xml) depends only on the installed RankKit snapshot. After the first run, add `-o` to run Maven offline.
+
+- The shop imports dated saves and views before a fixed ranking time. The gamer gets the mouse first, the runner gets shoes first, and a new user keeps the original order. The unindexed arrival stays in the middle.
+- The article feed uses the same API with article slugs. Saving a Mars story moves the rover article above the baking article.
+- The shop holds back a later purchase and save. It scores the same three candidates before and after personalization. With one relevant item, NDCG@10 awards 1 for first place, 0.5 for third, and 0 outside the top ten. The two synthetic cases average **0.750 original vs 1.000 personalized**. This checks the example, not real-world recommendation quality.
+
+The consumer resolved 173.4 MiB of runtime JARs. On an Apple M1 Pro with Zulu 17 and `-Xmx512m`, the two demos peaked at about 694 MiB resident memory, including native allocations outside the heap. This is not a minimum or a process limit. Each item vector alone takes 1,536 bytes before map and object overhead. The in-memory catalog and user count have no global cap. Restarting loses both: reindex items and replay recent events with their original timestamps.
+
 ## Local embeddings
 
 Run `./mvnw install` from this checkout, then add `io.github.linlance07:rankkit-onnx:0.1.0-SNAPSHOT` to your Maven project. It includes `rankkit-core` and a service-loaded embedder. No model server, Python, API key or separate model download is required.

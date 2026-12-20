@@ -35,3 +35,8 @@ jobs:
       - if: runner.os == 'Windows'
         run: .\mvnw.cmd --batch-mode --no-transfer-progress verify
         shell: pwsh
+      - name: Run standalone local preview
+        if: matrix.java == 17 && matrix.os == 'ubuntu-latest'
+        run: |
+          ./mvnw -B -ntp -DskipTests install
+          ./mvnw -B -ntp -f examples/pom.xml compile exec:java
