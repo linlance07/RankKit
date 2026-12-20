@@ -22,6 +22,9 @@ public record RankResult<T>(List<T> items, Reason reason, int scoredCount) {
          * The user has no usable profile, so the original order was kept. The user is new, has no
          * interactions within the history window, or has interests that cancel out.
          */
-        COLD_START
+        COLD_START,
+
+        /** Storage was unavailable or exceeded its read deadline. Original ordering preserved. */
+        STORAGE_UNAVAILABLE
     }
 }

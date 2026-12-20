@@ -29,9 +29,9 @@ final class DefaultRankKit implements RankKit {
     private static final int CAPACITY = 1024;
 
     private final Settings settings;
-    private final Map<String, float[]> unitVectors = new ConcurrentHashMap<>();
-    private final Map<String, UserState> users = new ConcurrentHashMap<>();
+    private final RankStore store;
     private final Map<EventKey, Pending> waiting = new ConcurrentHashMap<>();
+    private boolean checkingRemoteItems;
     private volatile Thread timer;
     private volatile Thread writer;
     private final ScheduledThreadPoolExecutor deadlines = newDeadlineScheduler();
@@ -63,17 +63,10 @@ final class DefaultRankKit implements RankKit {
         Checks.requireNonBlank(text, "text");
         return submit(() -> {
             float[] vector = toUnitVector(settings.embedder().embed(text), itemId);
-            unitVectors.put(itemId, vector);
+            store.put(itemId, vector);
             waiting.forEach((key, pending) -> {
-                if (pending.event.itemId().equals(itemId) && waiting.remove(key, pending)) {
-                    boolean expired = pending.timer.getDelay(TimeUnit.NANOSECONDS) <= 0;
-                    pending.timer.cancel(false);
-                    if (expired
-                            || isOutsideWindow(pending.event.occurredAt(), settings.clock().instant())) {
-                        reportMissing(key);
-                    } else {
-                        apply(pending.event);
-                    }
+                if (pending.event.itemId().equals(itemId)) {
+                    applyPending(key, pending);
                 }
             });
         });
@@ -112,7 +105,7 @@ final class DefaultRankKit implements RankKit {
             if (isOutsideWindow(occurredAt, settings.clock().instant())) {
                 throw new IllegalStateException("Interaction expired in the write queue");
             }
-            if (unitVectors.containsKey(itemId)) {
+            if (store.items(List.of(itemId)).containsKey(itemId)) {
                 apply(interaction);
             } else {
                 defer(interaction);
@@ -142,16 +135,23 @@ final class DefaultRankKit implements RankKit {
             ids[i] = id;
         }
 
-        UserState state = currentState(userId);
-        if (state == null || !state.profile().usable()) {
+        RankStore.Snapshot snapshot;
+        try {
+            snapshot = store.read(userId, List.of(ids), state -> updated(state, null));
+        } catch (RankStore.Unavailable unavailable) {
+            System.getLogger(RankKit.class.getName()).log(System.Logger.Level.WARNING,
+                    "Retaining candidate order: {0}", unavailable.getMessage());
+            return new RankResult<>(Collections.unmodifiableList(original), Reason.STORAGE_UNAVAILABLE, 0);
+        }
+        if (snapshot.profile() == null || !snapshot.profile().usable()) {
             return new RankResult<>(Collections.unmodifiableList(original), Reason.COLD_START, 0);
         }
 
         List<Scored> scored = new ArrayList<>();
         for (int i = 0; i < ids.length; i++) {
-            float[] unitVector = unitVectors.get(ids[i]);
+            float[] unitVector = snapshot.items().get(ids[i]);
             if (unitVector != null) {
-                Candidate candidate = new Candidate(ids[i], i, state.profile().similarity(unitVector));
+                Candidate candidate = new Candidate(ids[i], i, snapshot.profile().similarity(unitVector));
                 double score = settings.scoringStrategy().score(candidate);
                 if (!Double.isFinite(score)) {
                     throw new IllegalStateException(
@@ -188,6 +188,7 @@ final class DefaultRankKit implements RankKit {
         drain(deadlines);
         try {
             waiting.forEach(this::expire);
+            store.close();
         } finally {
             if (settings.ownsEmbedder()) {
                 settings.embedder().close();
@@ -220,7 +221,7 @@ final class DefaultRankKit implements RankKit {
     }
 
     private void apply(Interaction interaction) {
-        users.compute(interaction.userId(), (id, state) -> updated(state, interaction));
+        store.update(interaction.userId(), state -> updated(state, interaction));
     }
 
     private void defer(Interaction event) {
@@ -235,6 +236,60 @@ final class DefaultRankKit implements RankKit {
         waiting.put(key, pending);
         pending.timer = deadlines.schedule(() -> expire(key, pending),
                 settings.missingItemTimeoutNanos(), TimeUnit.NANOSECONDS);
+        if (!(store instanceof MemoryStore) && !checkingRemoteItems) {
+            checkingRemoteItems = true;
+            scheduleRemoteCheck();
+        }
+    }
+
+    // Another instance may index a missing item without going through this writer.
+    private void scheduleRemoteCheck() {
+        deadlines.schedule(() -> {
+            if (writes.isShutdown()) {
+                return;
+            }
+            submit(this::checkRemoteItems).whenComplete((ignored, failure) -> {
+                if (failure != null && !writes.isShutdown()) {
+                    System.getLogger(RankKit.class.getName()).log(System.Logger.Level.WARNING,
+                            "Could not resolve pending items; retrying", failure);
+                    scheduleRemoteCheck();
+                }
+            });
+        }, Math.min(TimeUnit.MILLISECONDS.toNanos(200), settings.missingItemTimeoutNanos() / 2),
+                TimeUnit.NANOSECONDS);
+    }
+
+    private void checkRemoteItems() {
+        List<String> ids = waiting.values().stream().map(p -> p.event.itemId()).distinct().toList();
+        if (!ids.isEmpty()) {
+            var available = store.items(ids);
+            waiting.forEach((key, pending) -> {
+                if (available.containsKey(pending.event.itemId())) {
+                    applyPending(key, pending);
+                }
+            });
+        }
+        checkingRemoteItems = !waiting.isEmpty();
+        if (checkingRemoteItems) {
+            scheduleRemoteCheck();
+        }
+    }
+
+    private void applyPending(EventKey key, Pending pending) {
+        if (waiting.remove(key, pending)) {
+            boolean expired = pending.timer.getDelay(TimeUnit.NANOSECONDS) <= 0;
+            pending.timer.cancel(false);
+            if (expired || isOutsideWindow(pending.event.occurredAt(), settings.clock().instant())) {
+                reportMissing(key);
+            } else {
+                try {
+                    apply(pending.event);
+                } catch (RuntimeException failure) {
+                    reportMissing(key);
+                    throw failure;
+                }
+            }
+        }
     }
 
     private void expire(EventKey key, Pending pending) {
@@ -250,15 +305,6 @@ final class DefaultRankKit implements RankKit {
             System.getLogger(RankKit.class.getName()).log(System.Logger.Level.ERROR,
                     "Missing-item handler failed", failure);
         }
-    }
-
-    /** Returns the user's state, first dropping interactions that have left the history window. */
-    private UserState currentState(String userId) {
-        UserState state = users.get(userId);
-        if (state != null && isOutsideWindow(state.oldestActivity(), settings.clock().instant())) {
-            state = users.computeIfPresent(userId, (id, current) -> updated(current, null));
-        }
-        return state;
     }
 
     /**
@@ -296,7 +342,8 @@ final class DefaultRankKit implements RankKit {
         List<Interaction> remembered = List.copyOf(
                 evicted.subList(Math.max(0, evicted.size() - settings.historyLimit()), evicted.size()));
 
-        Profile profile = Profile.compute(retained, unitVectors::get, settings.weights(),
+        Map<String, float[]> vectors = store.items(retained.stream().map(Interaction::itemId).distinct().toList());
+        Profile profile = Profile.compute(retained, vectors::get, settings.weights(),
                 settings.halfLife(), now, settings.dimensions());
         return new UserState(retained, remembered, profile);
     }

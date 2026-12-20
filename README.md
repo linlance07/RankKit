@@ -5,7 +5,7 @@ Personalized ordering for the lists your Java application already has.
 Your application tells RankKit about its items and what users do with them. When it shows a list, such as search results or a category page, RankKit returns the same items reordered for that user. Your application still decides which items are eligible to show, so search, filtering, stock and permissions stay with it.
 
 > [!NOTE]
-> **Local preview.** MiniLM runs on the CPU inside your application. Items and profiles are in memory and lost on restart. Kafka and Redis are not implemented yet.
+> **Preview.** MiniLM runs on the CPU inside your application. In-memory storage is the default; Redis is optional. Kafka is not implemented yet.
 
 ## Requirements
 
@@ -73,6 +73,28 @@ In a service, share one instance per application and close it on shutdown. The d
 The [Apache-2.0 MiniLM export](https://huggingface.co/Xenova/all-MiniLM-L6-v2) and tokenizer come from [LangChain4j](https://docs.langchain4j.dev/integrations/embedding-models/in-process) `1.25.0-beta35`. RankKit uses its assets, not its inference wrapper, so it can release native sessions and enforce 256 WordPieces including special tokens. DJL Tokenizers `0.40.0` and ONNX Runtime `1.23.2` run locally. The result is a normalized 384-value vector. See the [model card](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) for language and input limitations.
 
 Native targets for CI are Linux x64/ARM64, Apple Silicon macOS and Windows x64. Use `DJL_OFFLINE=true ./mvnw -o verify` after dependencies are cached. The model test compares all 384 coordinates against an independently padded Python reference with absolute tolerance `1e-5`.
+
+## Share state with Redis
+
+Add `io.github.linlance07:rankkit-redis:0.1.0-SNAPSHOT` alongside `rankkit-onnx` after running `./mvnw install`. The application supplies Redis. In the example above, replace the builder with:
+
+```java
+var storage = new io.github.linlance07.rankkit.redis.RedisStorage(
+        io.lettuce.core.RedisURI.create(System.getenv("REDIS_URL")),
+        "minilm-l6-v2-1.25.0", java.time.Duration.ofMillis(250));
+try (RankKit kit = RankKit.builder().applicationId("shop").storage(storage).build()) {
+    // The same indexItem, track and rank calls work across instances.
+}
+```
+
+Use a secret store for credentials and `rediss://` for TLS. For Sentinel, pass a Lettuce `RedisURI.Builder.sentinel(host, port, masterName).build()` with the appropriate authentication and TLS options. For Cluster use `new RedisStorage(seeds, true, "rankkit", modelVersion, timeout)` with a list of seed URIs. For a custom standalone namespace use the same constructor with `List.of(server)` and `false`.
+
+- **Isolation:** Keys start with `rankkit:shop:` by default. Namespace and application ID accept letters, digits, `.`, `_` and `-`. A generation fingerprint covers schema, model version, dimensions, weights, half-life and history limits. Use the same settings on all instances. Change the model version when changing the model or tokenizer. A new generation starts empty: reindex and replay history. Items persist until removed by the operator; user state expires after the newest event leaves the history window.
+- **Permissions:** Restrict the Redis user to `~rankkit:shop:*` and `+get +mget +set +del +eval +ping +hello` for standalone DB 0. Permit `CLIENT SETINFO` where supported, `SELECT` for other databases and `CLIENT SETNAME` if configured. Cluster discovery also needs topology commands (`CLUSTER NODES`, `SLOTS`, `SHARDS`, `INFO`, `ASKING` as applicable); Sentinel credentials need master discovery and failover notifications. Use separate ACLs for different trust boundaries.
+- **Consistency:** One binary user value contains the profile, recent history and deduplication entries. A single-key Lua compare-and-set retries concurrent updates up to 16 times. Each write stage reports errors. Preserve event IDs and timestamps when retrying. Pending events for unindexed items remain local; a worker checks Redis for items indexed elsewhere. Redis is not an event log: configure persistence and avoid evicting active keys.
+- **Reads:** `rankDetailed` reports `STORAGE_UNAVAILABLE` with the original order and zero scored items on a timeout or connection failure. This differs from `COLD_START`. Invalid data and command permission errors are not cold starts. A bounded worker batches the profile and candidates with `MGET` (split by slot for Cluster), refreshing expired history only when necessary. The timeout covers storage, not application callbacks or sorting. The maximum is 1,000 candidates per Redis call. On an M1 Pro, 30 warm loopback reads of 1,000 384-dimensional vectors measured about 19 ms median and 27 ms p95. Measure with your own network and concurrency before choosing a deadline.
+
+Run the Redis contract with Docker: `./mvnw -pl rankkit-redis -am test -Drankkit.redis.it=true`. To use a dedicated test server instead, append `-Drankkit.redis.uri=redis://127.0.0.1:6379`. Tests write randomized application namespaces; do not point them at production.
 
 ## How ranking works
 

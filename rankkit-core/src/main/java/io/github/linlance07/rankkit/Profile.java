@@ -12,7 +12,7 @@ import java.util.function.Function;
  *
  * <p>Ranking uses only the direction of the vector. A norm of 0 means there is no direction.
  */
-record Profile(float[] vector, double norm) {
+public record Profile(float[] vector, double norm) {
 
     /** A sum shorter than this fraction of its total weight is treated as having no direction. */
     private static final double MIN_RELATIVE_NORM = 1e-6;

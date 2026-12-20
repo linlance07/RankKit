@@ -35,6 +35,9 @@ jobs:
       - if: runner.os == 'Windows'
         run: .\mvnw.cmd --batch-mode --no-transfer-progress verify
         shell: pwsh
+      - name: Check Redis storage with Testcontainers
+        if: matrix.java == 17 && matrix.os == 'ubuntu-latest'
+        run: ./mvnw -B -ntp -pl rankkit-redis -am test -Drankkit.redis.it=true
       - name: Run standalone local preview
         if: matrix.java == 17 && matrix.os == 'ubuntu-latest'
         run: |

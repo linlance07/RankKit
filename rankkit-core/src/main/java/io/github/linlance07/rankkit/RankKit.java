@@ -160,6 +160,11 @@ public interface RankKit extends AutoCloseable {
         @Setter
         private String applicationId;
 
+        /** Selects the storage provider. Defaults to isolated in-memory storage. */
+        @Setter
+        @NonNull
+        private RankStore.Factory storage = MemoryStore::new;
+
         /**
          * Overrides the service-loaded model. The caller owns and closes this embedder.
          *
@@ -297,9 +302,18 @@ public interface RankKit extends AutoCloseable {
                 throw new IllegalArgumentException(
                         "embedder must have at least 1 dimension, but has " + dimensions);
             }
-            return new DefaultRankKit(new Settings(applicationId, model, dimensions,
+            Settings settings = new Settings(applicationId, model, dimensions,
                     Map.copyOf(weights), halfLife, historyWindow, historyLimit, scoringStrategy, clock,
-                    embedder == null, missingItemTimeoutNanos, onMissingItem));
+                    embedder == null, missingItemTimeoutNanos, onMissingItem);
+            try {
+                return new DefaultRankKit(settings, storage.open(new RankStore.Context(applicationId,
+                        dimensions, settings.weights(), halfLife, historyWindow, historyLimit, clock)));
+            } catch (RuntimeException failure) {
+                if (settings.ownsEmbedder()) {
+                    model.close();
+                }
+                throw failure;
+            }
         }
     }
 }

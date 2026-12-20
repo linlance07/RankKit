@@ -8,9 +8,9 @@ import java.util.List;
  * {@code history} holds the interactions that count. {@code evicted} holds older interactions
  * that no longer count but are remembered, so that retries of them are ignored.
  */
-record UserState(List<Interaction> history, List<Interaction> evicted, Profile profile) {
+public record UserState(List<Interaction> history, List<Interaction> evicted, Profile profile) {
 
-    Instant oldestActivity() {
+    public Instant oldestActivity() {
         return history.get(0).occurredAt();
     }
 
