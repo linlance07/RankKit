@@ -5,7 +5,7 @@ Personalized ordering for the lists your Java application already has.
 Your application tells RankKit about its items and what users do with them. When it shows a list, such as search results or a category page, RankKit returns the same items reordered for that user. Your application still decides which items are eligible to show, so search, filtering, stock and permissions stay with it.
 
 > [!NOTE]
-> **Early development.** Personalized ordering works, but you must supply the `Embedder` that turns item text into vectors. The built-in AI model, background processing, and Redis and Kafka support are not available yet. All data is kept in memory and lost when the application stops.
+> **Local preview.** MiniLM runs on the CPU inside your application. Items and profiles are in memory and lost on restart. Kafka and Redis are not implemented yet.
 
 ## Requirements
 
@@ -18,33 +18,44 @@ Your application tells RankKit about its items and what users do with them. When
 ```
 
 The Maven Wrapper downloads and verifies the pinned Maven version the first time it runs.
+For core tests without native dependencies or a model download, use `./mvnw -pl rankkit-core verify`.
 
 Maven runs [Lombok](https://projectlombok.org/) during compilation. Applications using RankKit don't need Lombok. When editing RankKit, enable annotation processing in your IDE. To include generated builder methods in Javadoc, run [delombok](https://projectlombok.org/features/delombok) on the module's source directory first.
 
-## Usage preview
+## Local embeddings
+
+Run `./mvnw install` from this checkout, then add `io.github.linlance07:rankkit-onnx:0.1.0-SNAPSHOT` to your Maven project. It includes `rankkit-core` and a service-loaded embedder. No model server, Python, API key or separate model download is required.
 
 ```java
-// Create once when the application starts, and share it.
-RankKit rankKit = RankKit.builder()
-        .applicationId("shop")
-        .embedder(embedder)   // turns item text into vectors; a built-in AI model is planned
-        .build();
+import io.github.linlance07.rankkit.Action;
+import io.github.linlance07.rankkit.RankKit;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
 
-// Tell RankKit about your items and what users do with them.
-rankKit.indexItem("P101", "Mechanical Gaming Keyboard");
-rankKit.indexItem("P102", "Wireless Gaming Mouse");
-rankKit.indexItem("P103", "Running Shoes");
-rankKit.track("event-1", "user-42", "P101", Action.SAVE);
-
-// Pass the list your application already built, plus how to get each item's ID.
-// With an embedder that captures meaning, the mouse now ranks above the shoes for user-42.
-List<Product> ordered = rankKit.rank("user-42", products, Product::getId);
-
-// When the application stops.
-rankKit.close();
+class Shop {
+    public static void main(String[] args) throws Exception {
+        try (RankKit kit = RankKit.builder().applicationId("shop").build()) {
+            kit.indexItem("P101", "Mechanical Gaming Keyboard").toCompletableFuture().get(30, TimeUnit.SECONDS);
+            kit.indexItem("P102", "Wireless Gaming Mouse").toCompletableFuture().get(30, TimeUnit.SECONDS);
+            kit.indexItem("P103", "Running Shoes").toCompletableFuture().get(30, TimeUnit.SECONDS);
+            kit.track("event-1", "user-42", "P101", Action.SAVE).toCompletableFuture().get(30, TimeUnit.SECONDS);
+            System.out.println(kit.rank("user-42", List.of("P103", "P102"), id -> id)); // [P102, P103]
+        }
+    }
+}
 ```
 
-`rank` returns a new list with exactly the same objects and never modifies the list you pass in. `rankDetailed` also reports whether the order was personalized and how many items were scored.
+In a service, share one instance per application and close it on shutdown. The demo waits for readiness; normal ranking never waits for model inference. Use `kit.rank(userId, products, Product::getId)` with your own objects. `rank` returns a new list without modifying the input. `rankDetailed` also reports the reason and scored count.
+
+- Writes run in order on one worker. Observe every completion stage for failures. A full write queue (1,024 waiting) or pending event buffer (1,024 unique events) fails the stage with `RejectedExecutionException`. Retry with the same event ID and original timestamp. Do not block worker callbacks on other writes or close the instance from them.
+- Index completion means the vector is ready. Tracking completes when applied **or** accepted for an unknown item. The latter waits up to one minute by default. Configure `missingItemTimeout(Duration)` and `onMissingItem((userId, eventId) -> ...)` to handle expiration or shutdown; otherwise RankKit logs a warning without IDs. Closing drains writes before releasing the default model.
+- An explicit `.embedder(...)` wins over discovery and remains caller-owned. For trusted compatible exports, use `new MiniLmEmbedder(directory)` from `io.github.linlance07.rankkit.onnx` with `model.onnx` and `tokenizer.json`. Close the embedder after closing RankKit. For another model family supply your own `Embedder` to `rankkit-core`.
+
+### Model and native dependencies
+
+The [Apache-2.0 MiniLM export](https://huggingface.co/Xenova/all-MiniLM-L6-v2) and tokenizer come from [LangChain4j](https://docs.langchain4j.dev/integrations/embedding-models/in-process) `1.25.0-beta35`. RankKit uses its assets, not its inference wrapper, so it can release native sessions and enforce 256 WordPieces including special tokens. DJL Tokenizers `0.40.0` and ONNX Runtime `1.23.2` run locally. The result is a normalized 384-value vector. See the [model card](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) for language and input limitations.
+
+Native targets for CI are Linux x64/ARM64, Apple Silicon macOS and Windows x64. Use `DJL_OFFLINE=true ./mvnw -o verify` after dependencies are cached. The model test compares all 384 coordinates against an independently padded Python reference with absolute tolerance `1e-5`.
 
 ## How ranking works
 

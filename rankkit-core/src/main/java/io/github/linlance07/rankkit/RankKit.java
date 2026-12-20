@@ -6,8 +6,9 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
+import java.util.ServiceLoader;
 import java.util.concurrent.CompletionStage;
+import java.util.function.BiConsumer;
 import java.util.function.Function;
 import lombok.AccessLevel;
 import lombok.NoArgsConstructor;
@@ -22,6 +23,10 @@ import lombok.experimental.Accessors;
  * pass the list the application is about to show to {@link #rank}. Create one instance per
  * application with {@link #builder()}, share it across threads for the lifetime of the
  * application, and close it when the application stops.
+ *
+ * <p>Local writes run in submission order on a bounded worker. Observe the returned stages:
+ * overload fails them with {@link java.util.concurrent.RejectedExecutionException}. Ranking
+ * reads available state without waiting. Never block a completion callback on another write.
  */
 public interface RankKit extends AutoCloseable {
 
@@ -42,7 +47,7 @@ public interface RankKit extends AutoCloseable {
      * @param itemId the ID the application uses for the item
      * @param text a description of the item, such as its name and summary
      * @return a stage that completes when the item is indexed, or completes exceptionally if the
-     *     embedder fails or returns an invalid vector
+     *     queue is full, the embedder fails or it returns an invalid vector
      * @throws NullPointerException if an argument is null
      * @throws IllegalArgumentException if an argument is blank
      * @throws IllegalStateException if this instance is closed
@@ -57,7 +62,7 @@ public interface RankKit extends AutoCloseable {
      * @param userId the user who interacted
      * @param itemId the item the user interacted with
      * @param action what the user did; it must have a weight
-     * @return a stage that completes when the interaction is recorded
+     * @return a stage that completes when the interaction is applied or queued for a missing item
      * @throws NullPointerException if an argument is null
      * @throws IllegalArgumentException if an ID is blank or the action has no weight
      * @throws IllegalStateException if this instance is closed
@@ -72,14 +77,15 @@ public interface RankKit extends AutoCloseable {
      * remembers each user's most recent event IDs within the history window, up to twice the
      * history limit. Interactions count by when they happened, not when they arrive, and lose half
      * their influence every half-life. An interaction with an item that isn't indexed yet starts
-     * counting once the item is indexed.
+     * counting if indexed before the missing-item deadline. Otherwise the configured
+     * missing-item handler is notified.
      *
      * @param eventId an ID unique among this user's events, so that retries are ignored
      * @param userId the user who interacted
      * @param itemId the item the user interacted with
      * @param action what the user did; it must have a weight
      * @param occurredAt when the user did it
-     * @return a stage that completes when the interaction is recorded
+     * @return a stage that completes when the interaction is applied or queued for a missing item
      * @throws NullPointerException if an argument is null
      * @throws IllegalArgumentException if an ID is blank, the action has no weight, or
      *     {@code occurredAt} is older than the history window or more than five minutes ahead of
@@ -133,7 +139,10 @@ public interface RankKit extends AutoCloseable {
     <T> RankResult<T> rankDetailed(
             String userId, List<T> candidates, Function<? super T, String> itemId);
 
-    /** Stops this instance. Later calls fail; closing again has no effect. */
+    /**
+     * Drains accepted writes, reports unresolved events and closes the default model.
+     * @throws IllegalStateException if called on a RankKit worker thread
+     */
     @Override
     void close();
 
@@ -152,7 +161,7 @@ public interface RankKit extends AutoCloseable {
         private String applicationId;
 
         /**
-         * Sets how item text becomes vectors. Required.
+         * Overrides the service-loaded model. The caller owns and closes this embedder.
          *
          * @param embedder the embedder to use
          */
@@ -177,6 +186,31 @@ public interface RankKit extends AutoCloseable {
         @Setter
         @NonNull
         private Clock clock = Clock.systemUTC();
+
+        private long missingItemTimeoutNanos = Duration.ofMinutes(1).toNanos();
+
+        /**
+         * Called with the user and event IDs when a pending event expires or is abandoned at shutdown.
+         * The default logs a warning without identifiers. Callbacks should not block.
+         *
+         * @param onMissingItem failure handler
+         */
+        @Setter
+        @NonNull
+        private BiConsumer<String, String> onMissingItem = (user, event) ->
+                System.getLogger(RankKit.class.getName()).log(System.Logger.Level.WARNING,
+                        "Interaction discarded because its item was not indexed in time");
+
+        /**
+         * Sets how long to wait for an unindexed item, in elapsed time. Defaults to one minute.
+         *
+         * @param timeout positive duration
+         * @return this builder
+         */
+        public Builder missingItemTimeout(Duration timeout) {
+            missingItemTimeoutNanos = Checks.requirePositive(timeout, "missingItemTimeout").toNanos();
+            return this;
+        }
 
         private final Map<Action, Double> weights =
                 new HashMap<>(Map.of(Action.VIEW, 1.0, Action.SAVE, 3.0, Action.PURCHASE, 5.0));
@@ -252,14 +286,20 @@ public interface RankKit extends AutoCloseable {
          */
         public RankKit build() {
             Checks.requireNonBlank(applicationId, "applicationId");
-            Objects.requireNonNull(embedder, "embedder");
-            int dimensions = embedder.dimensions();
+            Embedder model = embedder != null ? embedder : ServiceLoader.load(Embedder.class)
+                    .findFirst().orElseThrow(() -> new NullPointerException(
+                            "Supply an embedder or add rankkit-onnx"));
+            int dimensions = model.dimensions();
             if (dimensions < 1) {
+                if (embedder == null) {
+                    model.close();
+                }
                 throw new IllegalArgumentException(
                         "embedder must have at least 1 dimension, but has " + dimensions);
             }
-            return new DefaultRankKit(new Settings(applicationId, embedder, dimensions,
-                    Map.copyOf(weights), halfLife, historyWindow, historyLimit, scoringStrategy, clock));
+            return new DefaultRankKit(new Settings(applicationId, model, dimensions,
+                    Map.copyOf(weights), halfLife, historyWindow, historyLimit, scoringStrategy, clock,
+                    embedder == null, missingItemTimeoutNanos, onMissingItem));
         }
     }
 }

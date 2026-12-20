@@ -3,6 +3,7 @@ package io.github.linlance07.rankkit;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.Map;
+import java.util.function.BiConsumer;
 
 record Settings(
         String applicationId,
@@ -13,4 +14,7 @@ record Settings(
         Duration historyWindow,
         int historyLimit,
         ScoringStrategy scoringStrategy,
-        Clock clock) {}
+        Clock clock,
+        boolean ownsEmbedder,
+        long missingItemTimeoutNanos,
+        BiConsumer<String, String> onMissingItem) {}

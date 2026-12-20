@@ -7,7 +7,7 @@ package io.github.linlance07.rankkit;
  * <p>RankKit calls the embedder only when indexing items, never while ranking. Implementations
  * must be safe to call from multiple threads.
  */
-public interface Embedder {
+public interface Embedder extends AutoCloseable {
 
     /**
      * Returns how many values each vector has. It must not change.
@@ -23,4 +23,8 @@ public interface Embedder {
      * @return {@link #dimensions()} finite values, not all zero
      */
     float[] embed(String text);
+
+    /** Releases resources. The caller owns explicitly supplied embedders. */
+    @Override
+    default void close() {}
 }

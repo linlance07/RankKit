@@ -10,12 +10,19 @@ permissions:
 
 jobs:
   verify:
-    name: Java ${{ matrix.java }}
-    runs-on: ubuntu-latest
+    name: Java ${{ matrix.java }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    env:
+      DJL_OFFLINE: 'true'
     strategy:
       fail-fast: false
       matrix:
         java: [17, 21, 25]
+        os: [ubuntu-latest]
+        include:
+          - {java: 17, os: ubuntu-24.04-arm}
+          - {java: 17, os: macos-15}
+          - {java: 17, os: windows-latest}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -24,3 +31,4 @@ jobs:
           java-version: ${{ matrix.java }}
           cache: maven
       - run: ./mvnw --batch-mode --no-transfer-progress verify
+        shell: bash

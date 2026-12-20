@@ -8,9 +8,15 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
@@ -20,27 +26,57 @@ final class DefaultRankKit implements RankKit {
 
     /** How far ahead of the clock an event may be, to allow for differences between clocks. */
     private static final Duration FUTURE_TOLERANCE = Duration.ofMinutes(5);
+    private static final int CAPACITY = 1024;
 
     private final Settings settings;
     private final Map<String, float[]> unitVectors = new ConcurrentHashMap<>();
     private final Map<String, UserState> users = new ConcurrentHashMap<>();
-    private final Map<String, List<Interaction>> waitingForItem = new ConcurrentHashMap<>();
-    private volatile boolean closed;
+    private final Map<EventKey, Pending> waiting = new ConcurrentHashMap<>();
+    private volatile Thread timer;
+    private volatile Thread writer;
+    private final ScheduledThreadPoolExecutor deadlines = newDeadlineScheduler();
+    private final ThreadPoolExecutor writes = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(CAPACITY), task -> {
+                writer = daemon(task, "rankkit-writes");
+                return writer;
+            });
+
+    private ScheduledThreadPoolExecutor newDeadlineScheduler() {
+        ScheduledThreadPoolExecutor scheduler = new ScheduledThreadPoolExecutor(1, task -> {
+            timer = daemon(task, "rankkit-deadlines");
+            return timer;
+        });
+        scheduler.setRemoveOnCancelPolicy(true);
+        scheduler.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+        return scheduler;
+    }
+
+    private static Thread daemon(Runnable task, String name) {
+        Thread thread = new Thread(task, name);
+        thread.setDaemon(true);
+        return thread;
+    }
 
     @Override
     public CompletionStage<Void> indexItem(String itemId, String text) {
         Checks.requireNonBlank(itemId, "itemId");
         Checks.requireNonBlank(text, "text");
-        ensureOpen();
-        float[] unitVector;
-        try {
-            unitVector = toUnitVector(settings.embedder().embed(text), itemId);
-        } catch (RuntimeException e) {
-            return CompletableFuture.failedStage(e);
-        }
-        unitVectors.put(itemId, unitVector);
-        applyWaiting(itemId);
-        return CompletableFuture.completedStage(null);
+        return submit(() -> {
+            float[] vector = toUnitVector(settings.embedder().embed(text), itemId);
+            unitVectors.put(itemId, vector);
+            waiting.forEach((key, pending) -> {
+                if (pending.event.itemId().equals(itemId) && waiting.remove(key, pending)) {
+                    boolean expired = pending.timer.getDelay(TimeUnit.NANOSECONDS) <= 0;
+                    pending.timer.cancel(false);
+                    if (expired
+                            || isOutsideWindow(pending.event.occurredAt(), settings.clock().instant())) {
+                        reportMissing(key);
+                    } else {
+                        apply(pending.event);
+                    }
+                }
+            });
+        });
     }
 
     @Override
@@ -72,16 +108,16 @@ final class DefaultRankKit implements RankKit {
         }
 
         Interaction interaction = new Interaction(eventId, userId, itemId, action, occurredAt);
-        if (unitVectors.containsKey(itemId)) {
-            apply(interaction);
-        } else {
-            waitingForItem.compute(itemId, (id, waiting) -> withWaiting(waiting, interaction, now));
-            // The item may have been indexed while the interaction was being queued.
-            if (unitVectors.containsKey(itemId)) {
-                applyWaiting(itemId);
+        return submit(() -> {
+            if (isOutsideWindow(occurredAt, settings.clock().instant())) {
+                throw new IllegalStateException("Interaction expired in the write queue");
             }
-        }
-        return CompletableFuture.completedStage(null);
+            if (unitVectors.containsKey(itemId)) {
+                apply(interaction);
+            } else {
+                defer(interaction);
+            }
+        });
     }
 
     @Override
@@ -138,17 +174,81 @@ final class DefaultRankKit implements RankKit {
 
     @Override
     public void close() {
-        closed = true;
+        if (Thread.currentThread() == writer || Thread.currentThread() == timer) {
+            throw new IllegalStateException("Close RankKit outside worker callbacks");
+        }
+        drainAndClose();
+    }
+
+    private synchronized void drainAndClose() {
+        if (writes.isShutdown()) {
+            return;
+        }
+        drain(writes);
+        drain(deadlines);
+        try {
+            waiting.forEach(this::expire);
+        } finally {
+            if (settings.ownsEmbedder()) {
+                settings.embedder().close();
+            }
+        }
+    }
+
+    private static void drain(ThreadPoolExecutor executor) {
+        executor.shutdown();
+        boolean interrupted = false;
+        while (!executor.isTerminated()) {
+            try {
+                executor.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS);
+            } catch (InterruptedException e) {
+                interrupted = true;
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private CompletionStage<Void> submit(Runnable write) {
+        ensureOpen();
+        try {
+            return CompletableFuture.runAsync(write, writes).minimalCompletionStage();
+        } catch (RejectedExecutionException full) {
+            return CompletableFuture.failedStage(full);
+        }
     }
 
     private void apply(Interaction interaction) {
         users.compute(interaction.userId(), (id, state) -> updated(state, interaction));
     }
 
-    private void applyWaiting(String itemId) {
-        List<Interaction> waiting = waitingForItem.remove(itemId);
-        if (waiting != null) {
-            waiting.forEach(this::apply);
+    private void defer(Interaction event) {
+        EventKey key = new EventKey(event.userId(), event.eventId());
+        if (waiting.containsKey(key)) {
+            return;
+        }
+        if (waiting.size() >= CAPACITY) {
+            throw new RejectedExecutionException("Too many interactions waiting for items");
+        }
+        Pending pending = new Pending(event);
+        waiting.put(key, pending);
+        pending.timer = deadlines.schedule(() -> expire(key, pending),
+                settings.missingItemTimeoutNanos(), TimeUnit.NANOSECONDS);
+    }
+
+    private void expire(EventKey key, Pending pending) {
+        if (waiting.remove(key, pending)) {
+            reportMissing(key);
+        }
+    }
+
+    private void reportMissing(EventKey key) {
+        try {
+            settings.onMissingItem().accept(key.userId(), key.eventId());
+        } catch (RuntimeException failure) {
+            System.getLogger(RankKit.class.getName()).log(System.Logger.Level.ERROR,
+                    "Missing-item handler failed", failure);
         }
     }
 
@@ -201,25 +301,6 @@ final class DefaultRankKit implements RankKit {
         return new UserState(retained, remembered, profile);
     }
 
-    /** Adds an interaction to an item's waiting list, skipping retries and dropping expired ones. */
-    private List<Interaction> withWaiting(List<Interaction> waiting, Interaction interaction, Instant now) {
-        List<Interaction> updated = new ArrayList<>();
-        boolean retry = false;
-        if (waiting != null) {
-            for (Interaction queued : waiting) {
-                if (!isOutsideWindow(queued.occurredAt(), now)) {
-                    updated.add(queued);
-                    retry |= queued.userId().equals(interaction.userId())
-                            && queued.eventId().equals(interaction.eventId());
-                }
-            }
-        }
-        if (!retry) {
-            updated.add(interaction);
-        }
-        return updated;
-    }
-
     private boolean isOutsideWindow(Instant occurredAt, Instant now) {
         return Duration.between(occurredAt, now).compareTo(settings.historyWindow()) > 0;
     }
@@ -252,11 +333,19 @@ final class DefaultRankKit implements RankKit {
     }
 
     private void ensureOpen() {
-        if (closed) {
+        if (writes.isShutdown()) {
             throw new IllegalStateException(
                     "RankKit for application '" + settings.applicationId() + "' is closed");
         }
     }
 
     private record Scored(int position, double score) {}
+
+    private record EventKey(String userId, String eventId) {}
+
+    @RequiredArgsConstructor
+    private static final class Pending {
+        private final Interaction event;
+        private ScheduledFuture<?> timer;
+    }
 }

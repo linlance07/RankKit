@@ -28,6 +28,7 @@
 
   <modules>
     <module>rankkit-core</module>
+    <module>rankkit-onnx</module>
   </modules>
 
   <properties>
