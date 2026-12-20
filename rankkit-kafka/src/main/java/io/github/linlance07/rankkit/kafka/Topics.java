@@ -1,16 +1,16 @@
 package io.github.linlance07.rankkit.kafka;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.HashMap;
 import java.util.concurrent.ExecutionException;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.admin.OffsetSpec;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.config.ConfigResource;
-import org.apache.kafka.common.errors.TopicExistsException;
 import org.apache.kafka.common.errors.TopicAuthorizationException;
+import org.apache.kafka.common.errors.TopicExistsException;
 
 record Topics(String base) {
     private static final Map<String, String> RETENTION =
@@ -24,16 +24,17 @@ record Topics(String base) {
         return base + "." + generation + (topic.equals(items()) ? ".catalog" : ".events");
     }
 
-    long lag(Admin admin, String generation, int partitions) throws ExecutionException, InterruptedException {
+    long lag(Admin admin, String generation, int partitions, List<String> names)
+            throws ExecutionException, InterruptedException {
         Map<TopicPartition, OffsetSpec> requests = new HashMap<>();
-        for (String topic : List.of(items(), events())) {
+        for (String topic : names) {
             for (int i = 0; i < partitions; i++) {
                 requests.put(new TopicPartition(topic, i), OffsetSpec.latest());
             }
         }
         var ends = admin.listOffsets(requests).all().get();
         long behind = 0;
-        for (String topic : List.of(items(), events())) {
+        for (String topic : names) {
             var offsets = admin.listConsumerGroupOffsets(group(generation, topic))
                     .partitionsToOffsetAndMetadata().get();
             for (int i = 0; i < partitions; i++) {
@@ -43,6 +44,26 @@ record Topics(String base) {
             }
         }
         return behind;
+    }
+
+    void requireCompleteLog(Admin admin, String generation, int partitions)
+            throws ExecutionException, InterruptedException {
+        Map<TopicPartition, OffsetSpec> starts = new HashMap<>();
+        for (String topic : List.of(items(), events())) {
+            var committed = admin.listConsumerGroupOffsets(group(generation, topic))
+                    .partitionsToOffsetAndMetadata().get();
+            if (!committed.isEmpty()) {
+                throw new IllegalStateException("Rebuild requires an unused consumer generation");
+            }
+            for (int i = 0; i < partitions; i++) {
+                starts.put(new TopicPartition(topic, i), OffsetSpec.earliest());
+            }
+        }
+        for (var entry : admin.listOffsets(starts).all().get().entrySet()) {
+            if (entry.getValue().offset() != 0) {
+                throw new IllegalStateException("Incomplete history for " + entry.getKey());
+            }
+        }
     }
 
     void ensure(Admin admin, KafkaSettings settings) throws InterruptedException, ExecutionException {

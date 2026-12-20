@@ -124,7 +124,7 @@ record StateCodec(String version, RankStore.Context context) {
     }
 
     UserState state(String user, byte[] bytes) {
-        if (bytes == null) {
+        if (bytes == null || bytes.length == 0) {
             return null;
         }
         try (var in = open(bytes)) {

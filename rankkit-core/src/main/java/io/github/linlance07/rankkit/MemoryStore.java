@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.UnaryOperator;
 import lombok.AccessLevel;
@@ -14,6 +15,28 @@ final class MemoryStore implements RankStore {
     private final Context context;
     private final Map<String, float[]> vectors = new ConcurrentHashMap<>();
     private final Map<String, UserState> users = new ConcurrentHashMap<>();
+    private final Set<String> removed = ConcurrentHashMap.newKeySet();
+    private final Set<String> erased = ConcurrentHashMap.newKeySet();
+
+    @Override public boolean isEmpty() {
+        return vectors.isEmpty() && users.isEmpty() && removed.isEmpty() && erased.isEmpty();
+    }
+
+    @Override public boolean removed(String id) { return removed.contains(id); }
+    @Override public boolean erased(String user) { return erased.contains(user); }
+
+    @Override
+    public void erase(String user) {
+        erased.add(user);
+        users.remove(user);
+    }
+
+    @Override
+    public void remove(String id, UnaryOperator<UserState> purge) {
+        removed.add(id);
+        vectors.keySet().removeIf(key -> RankStore.matches(id, key));
+        users.keySet().forEach(user -> update(user, purge));
+    }
 
     @Override
     public void put(String id, float[] vector) {
@@ -51,5 +74,7 @@ final class MemoryStore implements RankStore {
     public void close() {
         users.clear();
         vectors.clear();
+        erased.clear();
+        removed.clear();
     }
 }

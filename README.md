@@ -90,7 +90,7 @@ try (RankKit kit = RankKit.builder().applicationId("shop").storage(storage).buil
 Use a secret store for credentials and `rediss://` for TLS. For Sentinel, pass a Lettuce `RedisURI.Builder.sentinel(host, port, masterName).build()` with the appropriate authentication and TLS options. For Cluster use `new RedisStorage(seeds, true, "rankkit", modelVersion, timeout)` with a list of seed URIs. For a custom standalone namespace use the same constructor with `List.of(server)` and `false`.
 
 - **Isolation:** Keys start with `rankkit:shop:` by default. Namespace and application ID accept letters, digits, `.`, `_` and `-`. A generation fingerprint covers schema, model version, dimensions, weights, half-life and history limits. Use the same settings on all instances. Change the model version when changing the model or tokenizer. A new generation starts empty: reindex and replay history. Items persist until removed by the operator; user state expires after the newest event leaves the history window.
-- **Permissions:** Restrict the Redis user to `~rankkit:shop:*` and `+get +mget +set +del +eval +ping +hello` for standalone DB 0. Permit `CLIENT SETINFO` where supported, `SELECT` for other databases and `CLIENT SETNAME` if configured. Cluster discovery also needs topology commands (`CLUSTER NODES`, `SLOTS`, `SHARDS`, `INFO`, `ASKING` as applicable); Sentinel credentials need master discovery and failover notifications. Use separate ACLs for different trust boundaries.
+- **Permissions:** Restrict the Redis user to `~rankkit:shop:*` and `+get +mget +set +del +exists +eval +ping +hello` for standalone DB 0. Maintenance (rebuild and item removal) also needs `SCAN`, which can reveal unrelated key names; use a dedicated Redis for this. Permit `CLIENT SETINFO` where supported, `SELECT` for other databases and `CLIENT SETNAME` if configured. Cluster discovery also needs topology commands (`CLUSTER NODES`, `SLOTS`, `SHARDS`, `INFO`, `ASKING` as applicable); Sentinel credentials need master discovery and failover notifications. Use separate ACLs for different trust boundaries.
 - **Consistency:** One binary user value contains the profile, recent history and deduplication entries. A single-key Lua compare-and-set retries concurrent updates up to 16 times. Each write stage reports errors. Preserve event IDs and timestamps when retrying. Pending events for unindexed items remain local; a worker checks Redis for items indexed elsewhere. Redis is not an event log: configure persistence and avoid evicting active keys.
 - **Reads:** `rankDetailed` reports `STORAGE_UNAVAILABLE` with the original order and zero scored items on a timeout or connection failure. This differs from `COLD_START`. Invalid data and command permission errors are not cold starts. A bounded worker batches the profile and candidates with `MGET` (split by slot for Cluster), refreshing expired history only when necessary. The timeout covers storage, not application callbacks or sorting. The maximum is 1,000 candidates per Redis call. On an M1 Pro, 30 warm loopback reads of 1,000 384-dimensional vectors measured about 19 ms median and 27 ms p95. Measure with your own network and concurrency before choosing a deadline.
 
@@ -105,6 +105,23 @@ By default the adapter creates `rankkit.<app>.items`, `.interactions` and `.dead
 Each topic uses versioned JSON, keyed by application plus item or user. For changing content use `indexRevision(id, revision, text)` and `trackRevision(eventId, user, id, revision, action, time)` with immutable revision IDs. Without revisions use stable item IDs. Keep event IDs and timestamps unchanged for retries. Workers commit offsets **after** Redis acknowledges a write. Recovery is at-least-once, not an atomic transaction across Redis and Kafka. Invalid records and unresolved item references are copied to the dead-letter topic with `source` and `reason` headers before advancing. Inspect and correct them before republishing; never treat the dead-letter log as public data.
 
 Verify on dedicated local test services: `./mvnw -pl rankkit-kafka -am test -Drankkit.kafka.bootstrap=127.0.0.1:9092 -Drankkit.redis.uri=redis://127.0.0.1:6379`. The tests create isolated application topics.
+
+## Recovery and deletion
+
+For a learning exercise on a dedicated broker, call `Recovery.Sample.capture(active, userId, candidateIds)` on representative lists after `active.lag()` reaches zero. Store the checks securely before simulating data loss. A sample contains user and item IDs. Use the same clock and configuration for an exact replay, or provide independently validated expected samples for a changed model.
+
+```java
+// active is a KafkaRankKit. green is a new, empty Redis-backed RankKit for the same app.
+try (Recovery router = new Recovery(active)) {
+    router.rebuild(green, "green", checks, Duration.ofMinutes(5));
+    // Resolve router.current() for each request. Both generations keep consuming.
+    router.rollback(); // or router.finish() to retire the previous generation
+}
+```
+
+Use a fresh Redis namespace and unused consumer generation, never an empty Redis with old committed offsets. The controller checks for truncated logs, restores the catalog before interactions, waits for committed offsets, and checks ordering, counts and cosine scores (tolerance `1e-5`). Mismatches and rejected records block cutover. Pause publishers during final validation, and retry with a new namespace if checks fail. This switch is local to the process, not a fleet-wide deployment. Keep the old storage until rollback is no longer needed. If Kafka itself was lost, restore backups before attempting recovery. Keep the full catalog and at least the history window (90 days by default) plus rebuild time; this preview requires full logs starting at offset zero.
+
+`eraseUser(id)` removes the profile and history; `removeItem(id)` removes the item and revisions and recomputes affected profiles. Both retire the ID. With Kafka they publish ordered deletion records, so wait for consumption before verifying. Do not reuse retired IDs. Redis keeps marker keys and Kafka retains previous payloads, including dead letters: this is **logical erasure, not physical destruction of personal data**. Use opaque identifiers, restrict access to storage and backups, and define retention and physical deletion procedures before handling any real user data.
 
 ## How ranking works
 

@@ -10,6 +10,8 @@ import io.lettuce.core.RedisCommandExecutionException;
 import io.lettuce.core.RedisConnectionException;
 import io.lettuce.core.RedisException;
 import io.lettuce.core.RedisURI;
+import io.lettuce.core.ScanArgs;
+import io.lettuce.core.ScanCursor;
 import io.lettuce.core.ScriptOutputType;
 import io.lettuce.core.SocketOptions;
 import io.lettuce.core.TimeoutOptions;
@@ -119,6 +121,56 @@ final class RedisStore implements RankStore {
     }
 
     @Override
+    public boolean isEmpty() {
+        ScanCursor cursor = ScanCursor.INITIAL;
+        do {
+            var batch = commands().scan(cursor, ScanArgs.Builder.matches(prefix + "*"));
+            if (!batch.getKeys().isEmpty()) {
+                return false;
+            }
+            cursor = batch;
+        } while (!cursor.isFinished());
+        return true;
+    }
+
+    @Override public boolean removed(String id) {
+        return commands().exists(prefix + "removed:" + id) != 0;
+    }
+
+    @Override public boolean erased(String user) {
+        byte[] value = commands().get(prefix + "user:" + user);
+        return value != null && value.length == 0;
+    }
+
+    @Override public void erase(String user) {
+        commands().set(prefix + "user:" + user, EMPTY);
+    }
+
+    @Override
+    public void remove(String id, UnaryOperator<UserState> purge) {
+        var redis = commands();
+        redis.set(prefix + "removed:" + id, EMPTY);
+        redis.del(prefix + "item:" + id);
+        // Restrict SCAN to this generation and compare untrusted item IDs literally.
+        scan("item:", key -> {
+            if (key.startsWith(RankStore.revisionPrefix(id))) {
+                redis.del(prefix + "item:" + key);
+            }
+        });
+        scan("user:", user -> update(user, purge));
+    }
+
+    private void scan(String kind, java.util.function.Consumer<String> action) {
+        String start = prefix + kind;
+        ScanCursor cursor = ScanCursor.INITIAL;
+        do {
+            var batch = commands().scan(cursor, ScanArgs.Builder.matches(start + "*").limit(100));
+            batch.getKeys().forEach(key -> action.accept(key.substring(start.length())));
+            cursor = batch;
+        } while (!cursor.isFinished());
+    }
+
+    @Override
     public void put(String id, float[] unitVector) {
         commands().set(prefix + "item:" + id, codec.vector(unitVector));
     }
@@ -145,6 +197,9 @@ final class RedisStore implements RankStore {
         var redis = commands();
         for (int attempt = 0; attempt < 16; attempt++) {
             byte[] previous = redis.get(key);
+            if (previous != null && previous.length == 0) {
+                return null;
+            }
             UserState current = codec.state(user, previous);
             UserState next = change.apply(current);
             if (current == next) {

@@ -29,6 +29,21 @@ public interface RankStore extends AutoCloseable {
 
     void put(String id, float[] unitVector);
 
+    /** Namespace-local maintenance. Empty markers prevent old records restoring retired IDs. */
+    boolean isEmpty();
+    boolean removed(String id);
+    boolean erased(String user);
+    void erase(String user);
+    void remove(String id, UnaryOperator<UserState> purge);
+
+    static String revisionPrefix(String item) {
+        return "\0revision:" + item.length() + ":" + item;
+    }
+
+    static boolean matches(String item, String reference) {
+        return item.equals(reference) || reference.startsWith(revisionPrefix(item));
+    }
+
     Map<String, float[]> items(List<String> ids);
 
     /** Atomically replace the complete user state; the transformation may be retried. */

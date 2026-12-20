@@ -70,6 +70,14 @@ class StorageTest {
         assertEquals(PERSONALIZED, reader.rank("u", ORIGINAL, id -> id));
         assertEquals(PERSONALIZED, writer.rank("u", ORIGINAL, id -> id));
         assertEquals(ORIGINAL, reader.rank("new", ORIGINAL, id -> id));
+        writer.indexItem("discard", "b").toCompletableFuture().join();
+        writer.track("3", "remove", "discard", Action.SAVE).toCompletableFuture().join();
+        writer.removeItem("discard").toCompletableFuture().join();
+        assertTrue(reader.isRemoved("discard"));
+        assertEquals(Reason.COLD_START, reader.rankDetailed("remove", ORIGINAL, id -> id).reason());
+        writer.eraseUser("u").toCompletableFuture().join();
+        assertTrue(reader.isErased("u"));
+        assertEquals(Reason.COLD_START, reader.rankDetailed("u", ORIGINAL, id -> id).reason());
     }
 
     @Test

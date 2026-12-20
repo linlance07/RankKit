@@ -2,6 +2,7 @@ package io.github.linlance07.rankkit.kafka;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.linlance07.rankkit.Action;
+import io.github.linlance07.rankkit.RankStore;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.Objects;
@@ -19,18 +20,24 @@ record Message(int schema, String type, String item, String revision, String tex
     }
 
     String key() {
-        return type.equals("item") ? item : user;
+        return catalog() ? item : user;
     }
 
+    boolean catalog() { return "item".equals(type) || "remove".equals(type); }
+
     String reference() {
-        return revision == null ? item : "\0revision:" + item.length() + ":" + item + revision;
+        return revision == null ? item : RankStore.revisionPrefix(item) + revision;
     }
 
     void validate() {
-        if (schema != 1 || !("item".equals(type) || "interaction".equals(type))) {
+        if (schema != 1 || !(catalog() || "interaction".equals(type) || "erase".equals(type))) {
             throw new IllegalArgumentException("Unknown RankKit message version or type");
         }
         Instant.parse(Objects.requireNonNull(time));
+        if (type.equals("erase")) {
+            require(user);
+            return;
+        }
         require(item);
         if (item.indexOf('\0') >= 0) {
             throw new IllegalArgumentException("NUL is reserved for revision identifiers");
@@ -40,7 +47,7 @@ record Message(int schema, String type, String item, String revision, String tex
         }
         if (type.equals("item")) {
             require(text);
-        } else {
+        } else if (type.equals("interaction")) {
             require(user);
             require(event);
             require(action);

@@ -36,6 +36,20 @@ public interface RankKit extends AutoCloseable {
     /** Check readiness outside ranking, for example before committing a broker offset. */
     boolean isIndexed(String itemId);
 
+    /** Permanently retire an item and its revisions in this generation. */
+    CompletionStage<Void> removeItem(String itemId);
+
+    /** Erase the profile and retire its opaque user ID in this generation. */
+    CompletionStage<Void> eraseUser(String userId);
+
+    boolean isRemoved(String itemId);
+    boolean isErased(String userId);
+    boolean isEmpty();
+    Instant historyStart();
+
+    /** Diagnostic cosine scores for replay validation, not a ranking fallback. */
+    Map<String, Double> similarities(String userId, List<String> items);
+
     /**
      * Returns a builder for a new instance.
      *

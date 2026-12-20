@@ -1,12 +1,15 @@
 package io.github.linlance07.rankkit.kafka;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.linlance07.rankkit.Action;
 import io.github.linlance07.rankkit.Embedder;
 import io.github.linlance07.rankkit.RankKit;
+import io.github.linlance07.rankkit.RankResult;
 import io.github.linlance07.rankkit.redis.RedisStorage;
 import io.lettuce.core.RedisURI;
 import java.time.Duration;
@@ -66,6 +69,46 @@ class KafkaRankKitTest {
         try (var kit = new KafkaRankKit(builder().build(), offline, "v1")) {
             assertThrows(ExecutionException.class, () -> await(kit.indexItem("a", "a")));
             assertEquals(ORIGINAL, kit.rank("u", ORIGINAL, id -> id));
+        }
+    }
+
+    @Test
+    @EnabledIfSystemProperty(named = "rankkit.kafka.bootstrap", matches = ".+")
+    void rebuildPreservesScoresAndDeletesAndKeepsTheOldGenerationOnMismatch() throws Exception {
+        var active = new KafkaRankKit(store("blue"), settings(), "blue");
+        try (Recovery recovery = new Recovery(active)) {
+            await(active.ready());
+            await(active.indexItem("a", "a"));
+            await(active.indexItem("b", "b"));
+            await(active.indexRevision("old", "1", "b"));
+            Instant time = Instant.now();
+            await(active.track("a1", "user", "a", Action.SAVE, time));
+            await(active.trackRevision("b1", "user", "old", "1", Action.PURCHASE, time));
+            await(active.track("erase", "retired", "a", Action.SAVE, time));
+            caughtUp(active);
+            assertEquals(ORIGINAL, active.rank("user", RANKED, id -> id));
+            await(active.removeItem("old"));
+            await(active.eraseUser("retired"));
+            caughtUp(active);
+            assertEquals(RANKED, active.rank("user", ORIGINAL, id -> id));
+            var check = Recovery.Sample.capture(active, "user", ORIGINAL);
+            var bad = new Recovery.Sample(check.user(), ORIGINAL, check.result(), Map.of("a", 0.0));
+            assertThrows(IllegalStateException.class, () -> recovery.rebuild(
+                    store("invalid"), "invalid", List.of(bad), Duration.ofSeconds(40)));
+            assertSame(active, recovery.current());
+            recovery.rebuild(store("green"), "green", List.of(check), Duration.ofSeconds(40));
+            KafkaRankKit rebuilt = recovery.current();
+            assertEquals(RANKED, rebuilt.rank("user", ORIGINAL, id -> id));
+            assertTrue(rebuilt.isRemoved("old"));
+            assertFalse(rebuilt.isIndexed("old"));
+            assertTrue(rebuilt.isErased("retired"));
+            assertEquals(RankResult.Reason.COLD_START, rebuilt.rankDetailed("retired", ORIGINAL, id -> id).reason());
+            await(rebuilt.track("live", "user", "b", Action.PURCHASE, time));
+            caughtUp(active);
+            caughtUp(rebuilt);
+            recovery.rollback();
+            assertSame(active, recovery.current());
+            assertEquals(ORIGINAL, active.rank("user", RANKED, id -> id));
         }
     }
 

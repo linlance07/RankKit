@@ -69,11 +69,74 @@ final class DefaultRankKit implements RankKit {
         return store.items(List.of(itemId)).containsKey(itemId);
     }
 
+    @Override public boolean isEmpty() { ensureOpen(); return store.isEmpty(); }
+    @Override public boolean isErased(String user) { ensureOpen(); return store.erased(user); }
+    @Override public boolean isRemoved(String item) { ensureOpen(); return store.removed(item); }
+    @Override public Instant historyStart() { return settings.clock().instant().minus(settings.historyWindow()); }
+
+    @Override
+    public Map<String, Double> similarities(String user, List<String> items) {
+        ensureOpen();
+        var snapshot = store.read(user, items, state -> updated(state, null));
+        if (snapshot.profile() == null || !snapshot.profile().usable()) {
+            return Map.of();
+        }
+        Map<String, Double> scores = new java.util.HashMap<>();
+        for (String item : items) {
+            float[] vector = snapshot.items().get(item);
+            if (vector != null) {
+                scores.put(item, snapshot.profile().similarity(vector));
+            }
+        }
+        return Map.copyOf(scores);
+    }
+
+    @Override
+    public CompletionStage<Void> eraseUser(String user) {
+        Checks.requireNonBlank(user, "userId");
+        return submit(() -> {
+            store.erase(user);
+            waiting.forEach((key, pending) -> {
+                if (key.userId().equals(user) && waiting.remove(key, pending)) {
+                    pending.timer.cancel(false);
+                }
+            });
+        });
+    }
+
+    @Override
+    public CompletionStage<Void> removeItem(String item) {
+        Checks.requireNonBlank(item, "itemId");
+        return submit(() -> {
+            store.remove(item, state -> purge(state, item));
+            waiting.forEach((key, pending) -> {
+                if (RankStore.matches(item, pending.event.itemId()) && waiting.remove(key, pending)) {
+                    pending.timer.cancel(false);
+                }
+            });
+        });
+    }
+
+    private UserState purge(UserState state, String item) {
+        if (state == null) {
+            return null;
+        }
+        var history = state.history().stream().filter(e -> !RankStore.matches(item, e.itemId())).toList();
+        var evicted = state.evicted().stream().filter(e -> !RankStore.matches(item, e.itemId())).toList();
+        if (history.size() == state.history().size() && evicted.size() == state.evicted().size()) {
+            return state;
+        }
+        return updated(new UserState(history, evicted, state.profile()), null);
+    }
+
     @Override
     public CompletionStage<Void> indexItem(String itemId, String text) {
         Checks.requireNonBlank(itemId, "itemId");
         Checks.requireNonBlank(text, "text");
         return submit(() -> {
+            if (store.removed(itemId)) {
+                throw new IllegalStateException("Retired item ID");
+            }
             float[] vector = toUnitVector(settings.embedder().embed(text), itemId);
             store.put(itemId, vector);
             waiting.forEach((key, pending) -> {
@@ -114,6 +177,9 @@ final class DefaultRankKit implements RankKit {
 
         Interaction interaction = new Interaction(eventId, userId, itemId, action, occurredAt);
         return submit(() -> {
+            if (store.erased(userId) || store.removed(itemId)) {
+                throw new IllegalStateException("Retired user or item ID");
+            }
             if (isOutsideWindow(occurredAt, settings.clock().instant())) {
                 throw new IllegalStateException("Interaction expired in the write queue");
             }

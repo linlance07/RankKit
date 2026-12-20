@@ -50,6 +50,10 @@ public final class KafkaRankKit implements RankKit {
     private volatile boolean closed;
 
     public KafkaRankKit(RankKit projection, KafkaSettings settings, String generation) {
+        this(projection, settings, generation, false);
+    }
+
+    private KafkaRankKit(RankKit projection, KafkaSettings settings, String generation, boolean rebuilding) {
         this.projection = projection;
         this.settings = settings;
         if (!generation.matches("[a-zA-Z0-9_-]+") || !applicationId().matches("[a-zA-Z0-9._-]+")) {
@@ -71,22 +75,39 @@ public final class KafkaRankKit implements RankKit {
             producer.close(Duration.ZERO);
             throw invalid;
         }
-        workers.execute(this::initialize);
+        workers.execute(() -> initialize(rebuilding));
     }
 
-    private void initialize() {
+    KafkaRankKit standby(RankKit empty, String name) {
+        if (generation.equals(name) || !empty.applicationId().equals(applicationId()) || !empty.isEmpty()) {
+            throw new IllegalArgumentException("Use a fresh generation for the same application");
+        }
+        var replay = new KafkaSettings(settings.properties(), settings.prefix(), settings.partitions(),
+                settings.replicas(), false, settings.itemWait());
+        return new KafkaRankKit(empty, replay, name, true);
+    }
+
+    private void initialize(boolean rebuilding) {
         while (!closed) {
             try {
                 topics.ensure(admin, settings);
-                workers.execute(() -> consume(topics.events()));
+                if (rebuilding) {
+                    topics.requireCompleteLog(admin, generation, settings.partitions());
+                }
+                workers.execute(() -> consume(topics.items()));
+                if (rebuilding) {
+                    while (!closed && topics.lag(admin, generation, settings.partitions(), List.of(topics.items())) > 0) {
+                        Thread.sleep(100);
+                    }
+                }
                 ready.complete(null);
-                consume(topics.items());
+                consume(topics.events());
                 return;
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 return;
             } catch (ExecutionException failure) {
-                if (!(failure.getCause() instanceof org.apache.kafka.common.errors.RetriableException)) {
+                if (rebuilding || !(failure.getCause() instanceof org.apache.kafka.common.errors.RetriableException)) {
                     ready.completeExceptionally(failure.getCause());
                     LOG.log(System.Logger.Level.ERROR, "Kafka topic setup failed: {0}",
                             failure.getCause().getClass().getSimpleName());
@@ -114,6 +135,26 @@ public final class KafkaRankKit implements RankKit {
     @Override
     public boolean isIndexed(String id) {
         return projection.isIndexed(id);
+    }
+
+    @Override public boolean isEmpty() { return projection.isEmpty(); }
+    @Override public boolean isRemoved(String item) { return projection.isRemoved(item); }
+    @Override public boolean isErased(String user) { return projection.isErased(user); }
+    @Override public Instant historyStart() { return projection.historyStart(); }
+    @Override public Map<String, Double> similarities(String user, List<String> ids) {
+        return projection.similarities(user, ids);
+    }
+
+    @Override
+    public CompletionStage<Void> removeItem(String item) {
+        return publish(topics.items(), new Message(1, "remove", item, null, null,
+                null, null, null, Instant.now().toString()));
+    }
+
+    @Override
+    public CompletionStage<Void> eraseUser(String user) {
+        return publish(topics.events(), new Message(1, "erase", null, null, null,
+                user, null, null, Instant.now().toString()));
     }
 
     @Override
@@ -215,11 +256,22 @@ public final class KafkaRankKit implements RankKit {
         try {
             message = Message.decode(record.value());
             if (!(applicationId() + ":" + message.key()).equals(record.key())
-                    || message.type().equals("item") != record.topic().equals(topics.items())) {
+                    || message.catalog() != record.topic().equals(topics.items())) {
                 throw new IllegalArgumentException("Wrong topic or partition key");
             }
         } catch (IOException | IllegalArgumentException | DateTimeParseException | NullPointerException invalid) {
             reject(record, "invalid-record");
+            return;
+        }
+        if (message.type().equals("erase")) {
+            projection.eraseUser(message.user()).toCompletableFuture().get();
+            return;
+        }
+        if (message.type().equals("remove")) {
+            projection.removeItem(message.item()).toCompletableFuture().get();
+            return;
+        }
+        if (projection.isRemoved(message.item())) {
             return;
         }
         if (message.type().equals("item")) {
@@ -229,8 +281,14 @@ public final class KafkaRankKit implements RankKit {
             projection.indexItem(message.item(), message.text()).toCompletableFuture().get();
             return;
         }
+        if (projection.isErased(message.user()) || Instant.parse(message.time()).isBefore(historyStart())) {
+            return;
+        }
         long start = System.nanoTime();
         while (!projection.isIndexed(message.reference())) {
+            if (projection.isRemoved(message.item())) {
+                return;
+            }
             if (System.nanoTime() - start >= settings.itemWait().toNanos()) {
                 reject(record, "missing-item");
                 return;
@@ -261,7 +319,7 @@ public final class KafkaRankKit implements RankKit {
 
     /** Broker end offsets minus committed offsets; never called by rank. */
     public long lag() throws ExecutionException, InterruptedException {
-        return topics.lag(admin, generation, settings.partitions());
+        return topics.lag(admin, generation, settings.partitions(), List.of(topics.items(), topics.events()));
     }
 
     @Override
