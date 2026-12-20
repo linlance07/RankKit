@@ -132,7 +132,7 @@ public final class MiniLmEmbedder implements Embedder {
         }
         double norm = Math.sqrt(squares);
         for (int d = 0; d < DIMENSIONS; d++) {
-            vector[d] /= norm;
+            vector[d] = (float) (vector[d] / norm);
         }
         return vector;
     }

@@ -30,5 +30,8 @@ jobs:
           distribution: zulu
           java-version: ${{ matrix.java }}
           cache: maven
-      - run: ./mvnw --batch-mode --no-transfer-progress verify
-        shell: bash
+      - if: runner.os != 'Windows'
+        run: ./mvnw --batch-mode --no-transfer-progress verify
+      - if: runner.os == 'Windows'
+        run: .\mvnw.cmd --batch-mode --no-transfer-progress verify
+        shell: pwsh
