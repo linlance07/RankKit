@@ -58,6 +58,18 @@ final class DefaultRankKit implements RankKit {
     }
 
     @Override
+    public String applicationId() {
+        return settings.applicationId();
+    }
+
+    @Override
+    public boolean isIndexed(String itemId) {
+        ensureOpen();
+        Checks.requireNonBlank(itemId, "itemId");
+        return store.items(List.of(itemId)).containsKey(itemId);
+    }
+
+    @Override
     public CompletionStage<Void> indexItem(String itemId, String text) {
         Checks.requireNonBlank(itemId, "itemId");
         Checks.requireNonBlank(text, "text");

@@ -30,6 +30,12 @@ import lombok.experimental.Accessors;
  */
 public interface RankKit extends AutoCloseable {
 
+    /** Application namespace for storage and messaging adapters. */
+    String applicationId();
+
+    /** Check readiness outside ranking, for example before committing a broker offset. */
+    boolean isIndexed(String itemId);
+
     /**
      * Returns a builder for a new instance.
      *

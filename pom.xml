@@ -30,6 +30,7 @@
     <module>rankkit-core</module>
     <module>rankkit-onnx</module>
     <module>rankkit-redis</module>
+    <module>rankkit-kafka</module>
   </modules>
 
   <properties>

@@ -5,7 +5,7 @@ Personalized ordering for the lists your Java application already has.
 Your application tells RankKit about its items and what users do with them. When it shows a list, such as search results or a category page, RankKit returns the same items reordered for that user. Your application still decides which items are eligible to show, so search, filtering, stock and permissions stay with it.
 
 > [!NOTE]
-> **Preview.** MiniLM runs on the CPU inside your application. In-memory storage is the default; Redis is optional. Kafka is not implemented yet.
+> **Preview.** MiniLM runs on the CPU inside your application. In-memory storage is the default; Redis and Kafka are optional.
 
 ## Requirements
 
@@ -95,6 +95,16 @@ Use a secret store for credentials and `rediss://` for TLS. For Sentinel, pass a
 - **Reads:** `rankDetailed` reports `STORAGE_UNAVAILABLE` with the original order and zero scored items on a timeout or connection failure. This differs from `COLD_START`. Invalid data and command permission errors are not cold starts. A bounded worker batches the profile and candidates with `MGET` (split by slot for Cluster), refreshing expired history only when necessary. The timeout covers storage, not application callbacks or sorting. The maximum is 1,000 candidates per Redis call. On an M1 Pro, 30 warm loopback reads of 1,000 384-dimensional vectors measured about 19 ms median and 27 ms p95. Measure with your own network and concurrency before choosing a deadline.
 
 Run the Redis contract with Docker: `./mvnw -pl rankkit-redis -am test -Drankkit.redis.it=true`. To use a dedicated test server instead, append `-Drankkit.redis.uri=redis://127.0.0.1:6379`. Tests write randomized application namespaces; do not point them at production.
+
+## Durable ingestion with Kafka
+
+Add `io.github.linlance07:rankkit-kafka:0.1.0-SNAPSHOT` alongside Redis. Wrap a Redis-backed instance with `new KafkaRankKit(projection, new KafkaSettings(Map.of("bootstrap.servers", brokers)), "v1")` from `io.github.linlance07.rankkit.kafka`. The wrapper owns the projection. Wait for `ready()` before publishing. Kafka write stages now confirm **broker acceptance**, not visibility. Reads use Redis without contacting Kafka. Share a Redis generation between consumers in the same group.
+
+By default the adapter creates `rankkit.<app>.items`, `.interactions` and `.dead-letter` with three partitions, one replica and `cleanup.policy=delete,retention.ms=-1,retention.bytes=-1`. This intentionally retains history indefinitely for local replay: monitor disk usage. `KafkaSettings` accepts a prefix, partition and replica counts, topic creation switch, missing-item wait and client properties including TLS/SASL. For pre-created topics grant read/describe/config access, write access and group access to `rankkit.<app>.<generation>.catalog` and `.events`. Do not change partition counts in place.
+
+Each topic uses versioned JSON, keyed by application plus item or user. For changing content use `indexRevision(id, revision, text)` and `trackRevision(eventId, user, id, revision, action, time)` with immutable revision IDs. Without revisions use stable item IDs. Keep event IDs and timestamps unchanged for retries. Workers commit offsets **after** Redis acknowledges a write. Recovery is at-least-once, not an atomic transaction across Redis and Kafka. Invalid records and unresolved item references are copied to the dead-letter topic with `source` and `reason` headers before advancing. Inspect and correct them before republishing; never treat the dead-letter log as public data.
+
+Verify on dedicated local test services: `./mvnw -pl rankkit-kafka -am test -Drankkit.kafka.bootstrap=127.0.0.1:9092 -Drankkit.redis.uri=redis://127.0.0.1:6379`. The tests create isolated application topics.
 
 ## How ranking works
 
