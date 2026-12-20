@@ -11,6 +11,8 @@ import io.github.linlance07.rankkit.onnx.MiniLmEmbedder;
 import io.github.linlance07.rankkit.redis.RedisStorage;
 import io.lettuce.core.RedisException;
 import io.lettuce.core.RedisURI;
+import io.micrometer.core.instrument.FunctionCounter;
+import io.micrometer.core.instrument.binder.MeterBinder;
 import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
@@ -140,6 +142,24 @@ public class RankKitAutoConfiguration {
             projection.close();
             throw failure;
         }
+    }
+
+    @Bean
+    MeterBinder rankKitMetrics(RankKit kit) {
+        return registry -> {
+            FunctionCounter.builder("rankkit.rank", kit, k -> k.stats().personalized())
+                    .tag("outcome", "personalized").register(registry);
+            FunctionCounter.builder("rankkit.rank", kit, k -> k.stats().coldStarts())
+                    .tag("outcome", "cold_start").register(registry);
+            FunctionCounter.builder("rankkit.rank", kit, k -> k.stats().storageFallbacks())
+                    .tag("outcome", "storage_unavailable").register(registry);
+            FunctionCounter.builder("rankkit.writes.failed", kit, k -> k.stats().failedWrites()).register(registry);
+            FunctionCounter.builder("rankkit.kafka.retries", kit, k -> k.stats().retries()).register(registry);
+            FunctionCounter.builder("rankkit.kafka.dead.letters", kit, k -> k.stats().deadLetters()).register(registry);
+            FunctionCounter.builder("rankkit.storage.bytes", kit, k -> k.stats().rankingBytesRead()).register(registry);
+            registry.gauge("rankkit.queue.depth", kit, k -> k.stats().queueDepth());
+            registry.gauge("rankkit.pending", kit, k -> k.stats().pendingItems());
+        };
     }
 
     @Bean

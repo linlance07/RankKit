@@ -54,6 +54,8 @@ class BackgroundWritesTest {
                 var rejected = kit.indexItem("extra", "text").toCompletableFuture();
                 assertInstanceOf(RejectedExecutionException.class,
                         assertThrows(CompletionException.class, rejected::join).getCause());
+                assertEquals(1024, kit.stats().queueDepth());
+                assertEquals(1, kit.stats().failedWrites());
             } finally {
                 release.complete(null);
             }

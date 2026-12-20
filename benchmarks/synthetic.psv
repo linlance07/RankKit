@@ -1,0 +1,43 @@
+2026-01-15T12:00:00Z
+# Synthetic only. Each item was eligible at the cutoff.
+item|a|Wireless gaming mouse
+item|b|Running shoes for marathons
+item|c|Fresh sourdough bread recipe
+item|d|Mars space rover mission
+item|e|Acoustic guitar strings
+item|f|Coffee beans for espresso
+item|keyboard|Mechanical gaming keyboard
+item|shoes|Road running trainers
+item|baker|Baking sourdough at home
+item|space|Space exploration on Mars
+item|music|Learn acoustic guitar
+item|espresso|Home espresso machine
+show|1|b,c,d,a,e,f
+show|2|a,b,d,c,e,f
+show|3|b,e,a,f,d,c
+show|4|a,e,f,d,b,c
+show|5|e,b,a,c,d,f
+show|6|e,a,c,f,b,d
+show|7|c,a,b,d,f,e
+show|8|e,d,b,a,c,f
+show|9|a,b,c,d,e,f
+show|10|f,e,d,c,b,a
+event|01|1|keyboard|save|2026-01-14T10:00:00Z
+event|02|2|shoes|save|2026-01-14T10:00:00Z
+event|03|3|baker|view|2026-01-14T10:00:00Z
+event|04|4|space|save|2026-01-10T10:00:00Z
+event|05|5|music|view|2026-01-14T10:00:00Z
+event|06|6|espresso|save|2026-01-14T10:00:00Z
+event|07|7|keyboard|view|2026-01-14T10:00:00Z
+event|08|8|music|view|2026-01-14T10:00:00Z
+event|09|8|shoes|save|2026-01-13T10:00:00Z
+event|10|1|a|purchase|2026-01-16T10:00:00Z
+event|11|2|b|save|2026-01-16T10:00:00Z
+event|12|3|c|save|2026-01-16T10:00:00Z
+event|13|4|d|save|2026-01-16T10:00:00Z
+event|14|5|e|purchase|2026-01-16T10:00:00Z
+event|15|6|f|purchase|2026-01-16T10:00:00Z
+event|16|7|c|save|2026-01-16T10:00:00Z
+event|17|8|b|purchase|2026-01-16T10:00:00Z
+event|18|9|a|save|2026-01-16T10:00:00Z
+event|19|10|d|purchase|2026-01-16T10:00:00Z

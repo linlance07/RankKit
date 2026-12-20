@@ -157,6 +157,58 @@ java -jar examples/spring-boot/target/spring-shop-1.0-SNAPSHOT.jar \
 
 To forward an existing dedicated test topic, add `--shop.orders-topic=orders`. Each record is a UTF-8 string `eventId,userId,sku,ISO-8601-time` without quoting. The listener uses a separate group and waits for acceptance. Stop it with Ctrl+C. Stop only the demo services with `podman compose -f examples/spring-boot/compose.yaml down`. These ephemeral examples are not a deployment setup.
 
+## Measure it locally (M8)
+
+The [benchmarks](benchmarks/) are a separate Maven consumer. They are not runtime dependencies. Run these commands from the checkout root on macOS/Linux with JDK 17. The first build resolves the model artifacts; subsequent runs can use `-o`. Use only disposable local services for the distributed tests: each run creates a new application namespace and Kafka topics.
+
+```sh
+./mvnw install
+./mvnw -f benchmarks/pom.xml clean package
+CP="benchmarks/target/classes:$(cat benchmarks/target/classpath.txt)"
+java -cp "$CP" com.example.Quality
+java -cp "$CP" org.openjdk.jmh.Main ScoringBenchmark -prof gc -foe true
+java -Xms128m -Xmx512m -cp "$CP" com.example.Load memory
+# Optional, after starting the local Redis and Kafka processes
+java -Xms128m -Xmx512m -cp "$CP" com.example.Load redis
+java -Xms128m -Xmx512m -cp "$CP" com.example.Load kafka
+```
+
+Redis defaults to `127.0.0.1:6379` and Kafka to `127.0.0.1:9092`. Override with `-Drankkit.redis.uri=redis://127.0.0.1:50001` and `-Drankkit.kafka.bootstrap=127.0.0.1:50010` before the Java class name. For process memory on macOS, prefix `java` with `/usr/bin/time -l` and add `-XX:NativeMemoryTracking=summary -XX:+UnlockDiagnosticVMOptions -XX:+PrintNMTStatistics` before `-cp`.
+
+### Quality check, not a business result
+
+[Quality](benchmarks/src/main/java/com/example/Quality.java) accepts an optional file like [synthetic.psv](benchmarks/synthetic.psv). The first line is the UTC cutoff. Use `item|id|description`, one `show|user|ordered,eligible,ids` per user and `event|id|user|item|action|UTC-time`. Index only catalog text available at the cutoff. Use permitted, de-identified data and stable IDs. Only earlier events within the history window build a profile. Later saves and purchases are binary relevance labels; impressions without a relevant eligible item are excluded and counted in the coverage denominator.
+
+On the fixture, both full MiniLM (79.2 MiB model JAR) and INT8 (15.7 MiB) evaluated 10/10 impressions and scored 48/60 slots. Warm users (8) averaged NDCG@10 **0.5974 original vs 0.9195 personalized**. The paired 95% bootstrap interval for the difference was **−0.0155 to 0.5549** (2,000 resamples, seed 42). It includes zero. The two cold users retained the original order and averaged 0.7500 in both cases. The INT8 comparison is confined to this harness. There is no representative customer data here and no demonstrated real-world uplift.
+
+### Reference run
+
+Apple M1 Pro, 10 cores, 16 GiB, Zulu 17.0.7, full MiniLM CPU, Redis 7.2.17 and Kafka 4.1.2 on loopback. These are learning targets, not production guarantees. [Load](benchmarks/src/main/java/com/example/Load.java) uses one client, 1,000 items with alternating gaming and running descriptions, 30 warmup and 200 timed rankings per size. It fails on lost candidates, unexpected fallbacks, changed scores after duplicate delivery, or missed budgets: ranking p95 ≤10 ms in memory and ≤100 ms with Redis; event visibility p95 ≤250 ms without Kafka and ≤2 s with Kafka.
+
+| Mode | Items | Calls/s | p50 / p95 / p99 (ms) | Caller allocation (B/call) | Redis payload (B/call) |
+| --- | ---: | ---: | --- | ---: | ---: |
+| Memory | 10 | 40,510 | 0.019 / 0.025 / 0.097 | 1,253 | 0 |
+| Memory | 100 | 14,743 | 0.056 / 0.078 / 0.104 | 10,072 | 0 |
+| Memory | 1,000 | 1,552 | 0.554 / 0.756 / 0.869 | 96,693 | 0 |
+| Redis | 10 | 2,466 | 0.385 / 0.476 / 0.566 | 1,269 | 17,149 |
+| Redis | 100 | 494 | 2.005 / 2.123 / 2.201 | 10,088 | 156,829 |
+| Redis | 1,000 | 58 | 16.942 / 17.895 / 19.758 | 66,567 | 1,553,629 |
+| Kafka + Redis | 10 | 2,496 | 0.384 / 0.503 / 0.828 | 1,269 | 17,149 |
+| Kafka + Redis | 100 | 509 | 1.909 / 2.082 / 2.175 | 10,088 | 156,829 |
+| Kafka + Redis | 1,000 | 58 | 16.958 / 17.972 / 19.852 | 66,598 | 1,553,629 |
+
+| Mode | Items indexed/s | Event-to-visible p95 (ms) | Peak RSS (MiB) | JVM non-heap committed at exit (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Memory | 323.5 | 0.224 | 592 | 134 |
+| Redis | 265.2 | 2.394 | 554 | 173 |
+| Kafka + Redis | 86.2 | 12.176 | 546 | 193 |
+
+Visibility includes acknowledgement and polling for a personalized result for 20 new users. Calls/s includes candidate checks. Caller allocation excludes worker threads; Redis bytes exclude transport framing. JVM native tracking excludes third-party native allocations, so also inspect peak RSS. The main cost at 1,000 items is moving and decoding about 1.5 MiB per request. [JMH](benchmarks/src/main/java/io/github/linlance07/rankkit/ScoringBenchmark.java) isolated scoring alone at 3.154, 31.746 and 316.181 microseconds per batch, respectively (one fork, two warmups, four measurements, under 1 byte allocated per batch).
+
+`kit.stats()` reports local counters and queue depths. Spring exposes `rankkit.rank` by outcome, `rankkit.queue.depth`, `rankkit.pending`, `rankkit.writes.failed`, `rankkit.kafka.retries`, `rankkit.kafka.dead.letters` and `rankkit.storage.bytes`. Consumer lag is available separately through `KafkaRankKit.lag()` and Actuator health so metrics collection does not contact Kafka. No user IDs or descriptions are metric labels.
+
+Run all local integration tests against dedicated servers with `./mvnw verify -Drankkit.redis.it=true -Drankkit.redis.uri=redis://127.0.0.1:6379 -Drankkit.kafka.bootstrap=127.0.0.1:9092`. Without these settings, live-service tests are skipped; the blocked worker, queue overload, stalled Redis connection, unavailable broker and shutdown tests still run.
+
 ## How ranking works
 
 - Each item's text becomes a vector, so items with similar meanings point in similar directions.

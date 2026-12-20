@@ -9,6 +9,8 @@ import io.github.linlance07.rankkit.RankStore;
 import io.github.linlance07.rankkit.kafka.KafkaRankKit;
 import io.github.linlance07.rankkit.kafka.KafkaSettings;
 import io.github.linlance07.rankkit.redis.RedisStorage;
+import io.micrometer.core.instrument.binder.MeterBinder;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.actuate.health.HealthIndicator;
@@ -31,9 +33,14 @@ class RankKitAutoConfigurationTest {
             assertThat(context).hasSingleBean(RankKit.class).hasSingleBean(Embedder.class)
                     .doesNotHaveBean(KafkaSettings.class).doesNotHaveBean(RankStore.Factory.class);
             RankKit kit = context.getBean(RankKit.class);
+            var registry = new SimpleMeterRegistry();
+            context.getBean(MeterBinder.class).bindTo(registry);
+            kit.rank("u", List.of("a"), id -> id);
             kit.indexItem("a", "abc").toCompletableFuture().join();
             kit.track("e", "u", "a", Action.of("cart")).toCompletableFuture().join();
             assertThat(kit.rankDetailed("u", List.of("a"), id -> id).scoredCount()).isOne();
+            assertThat(registry.get("rankkit.rank").tag("outcome", "cold_start").functionCounter().count()).isOne();
+            assertThat(registry.get("rankkit.rank").tag("outcome", "personalized").functionCounter().count()).isOne();
         });
     }
 

@@ -68,6 +68,7 @@ class KafkaRankKitTest {
         var offline = new KafkaSettings(Map.of("bootstrap.servers", "127.0.0.1:1"));
         try (var kit = new KafkaRankKit(builder().build(), offline, "v1")) {
             assertThrows(ExecutionException.class, () -> await(kit.indexItem("a", "a")));
+            assertEquals(1, kit.stats().failedWrites());
             assertEquals(ORIGINAL, kit.rank("u", ORIGINAL, id -> id));
         }
     }

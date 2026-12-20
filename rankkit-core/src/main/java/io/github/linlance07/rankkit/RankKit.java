@@ -33,6 +33,9 @@ public interface RankKit extends AutoCloseable {
     /** Application namespace for storage and messaging adapters. */
     String applicationId();
 
+    /** Non-blocking, local operational counters. */
+    RankStats stats();
+
     /** Check readiness outside ranking, for example before committing a broker offset. */
     boolean isIndexed(String itemId);
 

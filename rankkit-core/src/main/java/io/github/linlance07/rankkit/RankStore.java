@@ -52,6 +52,9 @@ public interface RankStore extends AutoCloseable {
     /** Read a profile and candidate vectors, refreshing expired history if necessary. */
     Snapshot read(String user, List<String> ids, UnaryOperator<UserState> refresh);
 
+    /** Bytes of stored values returned to ranking, excluding transport framing. */
+    default long rankingBytesRead() { return 0; }
+
     @Override
     void close();
 }

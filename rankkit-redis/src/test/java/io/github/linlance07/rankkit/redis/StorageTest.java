@@ -6,9 +6,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.linlance07.rankkit.Action;
 import io.github.linlance07.rankkit.Embedder;
+import io.github.linlance07.rankkit.Interaction;
+import io.github.linlance07.rankkit.Profile;
 import io.github.linlance07.rankkit.RankKit;
 import io.github.linlance07.rankkit.RankResult.Reason;
 import io.github.linlance07.rankkit.RankStore;
+import io.github.linlance07.rankkit.UserState;
 import io.lettuce.core.RedisURI;
 import java.net.ServerSocket;
 import java.time.Clock;
@@ -16,6 +19,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -90,6 +94,7 @@ class StorageTest {
             var result = kit.rankDetailed("u", ORIGINAL, id -> id);
             long elapsed = System.nanoTime() - start;
             assertEquals(Reason.STORAGE_UNAVAILABLE, result.reason());
+            assertEquals(1, kit.stats().storageFallbacks());
             assertEquals(ORIGINAL, result.items());
             assertEquals(0, result.scoredCount());
             assertTrue(elapsed < TIMEOUT.plusMillis(150).toNanos(), "Fallback took " + elapsed + " ns");
@@ -112,6 +117,17 @@ class StorageTest {
 
     private void shared(RedisURI uri) throws InterruptedException {
         RankStore.Factory storage = new RedisStorage(uri, "fixture", TIMEOUT);
+        var context = new RankStore.Context(app, 2, Map.of(Action.VIEW, 1.0),
+                Duration.ofDays(14), Duration.ofDays(90), 100, Clock.systemUTC());
+        try (var store = storage.open(context)) {
+            // Erasure races a first delivery between its read and compare-and-set.
+            var event = new Interaction("first", "gone", "a", Action.VIEW, Instant.now());
+            store.update("gone", previous -> {
+                store.erase("gone");
+                return new UserState(List.of(event), List.of(), new Profile(new float[] {1, 0}, 1));
+            });
+            assertTrue(store.erased("gone"));
+        }
         try (RankKit first = builder(app).storage(storage).build();
                 RankKit second = builder(app).storage(storage).build();
                 RankKit other = builder(app + "-other").storage(storage).build();

@@ -3,6 +3,7 @@ package io.github.linlance07.rankkit.kafka;
 import io.github.linlance07.rankkit.Action;
 import io.github.linlance07.rankkit.RankKit;
 import io.github.linlance07.rankkit.RankResult;
+import io.github.linlance07.rankkit.RankStats;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -47,6 +48,7 @@ public final class KafkaRankKit implements RankKit {
     private final CompletableFuture<Void> ready = new CompletableFuture<>();
     private final LongAdder retries = new LongAdder();
     private final LongAdder deadLetters = new LongAdder();
+    private final LongAdder rejectedWrites = new LongAdder();
     private volatile boolean closed;
 
     public KafkaRankKit(RankKit projection, KafkaSettings settings, String generation) {
@@ -128,6 +130,14 @@ public final class KafkaRankKit implements RankKit {
     }
 
     @Override
+    public RankStats stats() {
+        var local = projection.stats();
+        return new RankStats(local.personalized(), local.coldStarts(), local.storageFallbacks(),
+                local.failedWrites() + rejectedWrites.sum(), local.queueDepth(), local.pendingItems(),
+                retries(), deadLetters(), local.rankingBytesRead());
+    }
+
+    @Override
     public String applicationId() {
         return projection.applicationId();
     }
@@ -186,9 +196,11 @@ public final class KafkaRankKit implements RankKit {
             throw new IllegalStateException("KafkaRankKit is closed");
         }
         if (!ready.isDone()) {
+            rejectedWrites.increment();
             return CompletableFuture.failedStage(new IllegalStateException("Kafka topics are not ready"));
         }
         if (ready.isCompletedExceptionally()) {
+            rejectedWrites.increment();
             return ready();
         }
         byte[] bytes = message.encode();
@@ -205,7 +217,11 @@ public final class KafkaRankKit implements RankKit {
         } catch (KafkaException failure) {
             accepted.completeExceptionally(failure);
         }
-        return accepted.minimalCompletionStage();
+        return accepted.whenComplete((ignored, failure) -> {
+            if (failure != null) {
+                rejectedWrites.increment();
+            }
+        }).minimalCompletionStage();
     }
 
     @Override

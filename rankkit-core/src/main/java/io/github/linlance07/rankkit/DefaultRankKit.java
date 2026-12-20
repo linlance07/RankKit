@@ -17,6 +17,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Function;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
@@ -30,6 +31,10 @@ final class DefaultRankKit implements RankKit {
 
     private final Settings settings;
     private final RankStore store;
+    private final LongAdder personalized = new LongAdder();
+    private final LongAdder coldStarts = new LongAdder();
+    private final LongAdder fallbacks = new LongAdder();
+    private final LongAdder failedWrites = new LongAdder();
     private final Map<EventKey, Pending> waiting = new ConcurrentHashMap<>();
     private boolean checkingRemoteItems;
     private volatile Thread timer;
@@ -55,6 +60,12 @@ final class DefaultRankKit implements RankKit {
         Thread thread = new Thread(task, name);
         thread.setDaemon(true);
         return thread;
+    }
+
+    @Override
+    public RankStats stats() {
+        return new RankStats(personalized.sum(), coldStarts.sum(), fallbacks.sum(), failedWrites.sum(),
+                writes.getQueue().size(), waiting.size(), 0, 0, store.rankingBytesRead());
     }
 
     @Override
@@ -217,11 +228,13 @@ final class DefaultRankKit implements RankKit {
         try {
             snapshot = store.read(userId, List.of(ids), state -> updated(state, null));
         } catch (RankStore.Unavailable unavailable) {
+            fallbacks.increment();
             System.getLogger(RankKit.class.getName()).log(System.Logger.Level.WARNING,
                     "Retaining candidate order: {0}", unavailable.getMessage());
             return new RankResult<>(Collections.unmodifiableList(original), Reason.STORAGE_UNAVAILABLE, 0);
         }
         if (snapshot.profile() == null || !snapshot.profile().usable()) {
+            coldStarts.increment();
             return new RankResult<>(Collections.unmodifiableList(original), Reason.COLD_START, 0);
         }
 
@@ -247,6 +260,7 @@ final class DefaultRankKit implements RankKit {
         for (int k = 0; k < scored.size(); k++) {
             ranked.set(scored.get(k).position(), original.get(byScore.get(k).position()));
         }
+        personalized.increment();
         return new RankResult<>(Collections.unmodifiableList(ranked), Reason.PERSONALIZED, scored.size());
     }
 
@@ -292,8 +306,13 @@ final class DefaultRankKit implements RankKit {
     private CompletionStage<Void> submit(Runnable write) {
         ensureOpen();
         try {
-            return CompletableFuture.runAsync(write, writes).minimalCompletionStage();
+            return CompletableFuture.runAsync(write, writes).whenComplete((ignored, failure) -> {
+                if (failure != null) {
+                    failedWrites.increment();
+                }
+            }).minimalCompletionStage();
         } catch (RejectedExecutionException full) {
+            failedWrites.increment();
             return CompletableFuture.failedStage(full);
         }
     }
@@ -377,6 +396,7 @@ final class DefaultRankKit implements RankKit {
     }
 
     private void reportMissing(EventKey key) {
+        failedWrites.increment();
         try {
             settings.onMissingItem().accept(key.userId(), key.eventId());
         } catch (RuntimeException failure) {

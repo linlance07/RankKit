@@ -32,12 +32,14 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.function.UnaryOperator;
 
 final class RedisStore implements RankStore {
     // One user key contains history, deduplication and profile. No cross-slot transaction.
     private static final String COMPARE_AND_SET = """
             local old = redis.call('GET', KEYS[1])
+            if old == '' then return 0 end
             if (old or '') ~= ARGV[1] then return 0 end
             if ARGV[2] == '' then
               redis.call('DEL', KEYS[1])
@@ -53,6 +55,7 @@ final class RedisStore implements RankStore {
     private final String prefix;
     private final Duration timeout;
     private final AbstractRedisClient client;
+    private final LongAdder bytesRead = new LongAdder();
     private final ThreadPoolExecutor reads = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(32), task -> {
                 Thread thread = new Thread(task, "rankkit-redis-read");
@@ -254,6 +257,8 @@ final class RedisStore implements RankStore {
         }
     }
 
+    @Override public long rankingBytesRead() { return bytesRead.sum(); }
+
     private Snapshot snapshot(String user, List<String> ids, UnaryOperator<UserState> refresh) {
         String[] keys = new String[ids.size() + 1];
         keys[0] = prefix + "user:" + user;
@@ -261,6 +266,13 @@ final class RedisStore implements RankStore {
             keys[i + 1] = prefix + "item:" + ids.get(i);
         }
         var batch = commands().mget(keys);
+        long bytes = 0;
+        for (var value : batch) {
+            if (value.hasValue()) {
+                bytes += value.getValue().length;
+            }
+        }
+        bytesRead.add(bytes);
         UserState state = codec.state(user, batch.get(0).getValueOrElse(null));
         if (state != null && Duration.between(state.oldestActivity(), context.clock().instant())
                 .compareTo(context.historyWindow()) > 0) {
